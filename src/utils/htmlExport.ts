@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Generates a standalone, beautiful, self-contained HTML document
  * with robust, deterministic SVG/Mermaid rendering architecture:
  *
@@ -879,15 +879,27 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
 
     var extractedDiagrams = [];
 
-    // 1. Isolate code-fenced blocks (\`\`\`mermaid, \`\`\`svg, \`\`\`xml, \`\`\`html)
+    // Helper to test if a block is Draw.io XML
+    function isDrawioContent(text) {
+      if (!text) return false;
+      return text.indexOf('<mxfile') !== -1 || text.indexOf('<mxGraphModel') !== -1 ||
+        (text.indexOf('<diagram') !== -1 && /<diagram[^>]*>[A-Za-z0-9+/=]+<\/diagram>/.test(text));
+    }
+
+    // 1. Isolate code-fenced blocks (mermaid, drawio, draw.io, svg, xml, html)
     var fence = String.fromCharCode(96) + '{3,}';
-    var fencedPattern = new RegExp(fence + '(mermaid|svg|xml|html)?\\\\s*\\\\n([\\\\s\\\\S]*?)\\\\n\\\\s*' + fence, 'gi');
+    var fencedPattern = new RegExp(fence + '(mermaid|drawio|draw\\.io|svg|xml|html)?\\\\s*\\\\n([\\\\s\\\\S]*?)\\\\n\\\\s*' + fence, 'gi');
     clean = clean.replace(fencedPattern, function(match, lang, content) {
       var l = (lang || '').toLowerCase();
       var c = content.trim();
       if (l === 'mermaid') {
         var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
         extractedDiagrams.push({ kind: 'mermaid', source: c });
+        return '\\n\\n' + token + '\\n\\n';
+      }
+      if (l === 'drawio' || l === 'draw.io' || isDrawioContent(c)) {
+        var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
+        extractedDiagrams.push({ kind: 'drawio', source: c });
         return '\\n\\n' + token + '\\n\\n';
       }
       if (l === 'svg' || l === 'xml' || l === 'html' || !l) {
@@ -900,7 +912,15 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
       return match;
     });
 
-    // 2. Isolate raw <svg>...</svg> blocks
+    // 2. Isolate raw standalone <mxfile>...</mxfile> blocks
+    var rawDrawioPattern = new RegExp('(<mxfile[\\\\s\\\\S]*?<\\\\/mxfile>)', 'gi');
+    clean = clean.replace(rawDrawioPattern, function(match) {
+      var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
+      extractedDiagrams.push({ kind: 'drawio', source: match.trim() });
+      return '\\n\\n' + token + '\\n\\n';
+    });
+
+    // 3. Isolate raw <svg>...</svg> blocks
     var rawSvgPattern = new RegExp('(<svg[\\\\s\\\\S]*?<\\\\/svg>)', 'gi');
     clean = clean.replace(rawSvgPattern, function(match) {
       var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
@@ -1013,6 +1033,26 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
       } else {
         viewport.innerHTML = '<div class="diagram-error">Invalid SVG element content</div>';
       }
+    } else if (diag.kind === 'drawio') {
+      // Draw.io diagram via diagrams.net viewer iframe
+      var dIframe = document.createElement('iframe');
+      dIframe.style.width = '100%';
+      dIframe.style.height = '480px';
+      dIframe.style.border = 'none';
+      dIframe.src = 'https://embed.diagrams.net/?embed=1&ui=min&spin=1&proto=json&nav=1';
+      viewport.appendChild(dIframe);
+
+      var payload = diag.source;
+      window.addEventListener('message', function(evt) {
+        if (evt.source === dIframe.contentWindow) {
+          try {
+            var data = typeof evt.data === 'string' ? JSON.parse(evt.data) : evt.data;
+            if (data && data.event === 'init') {
+              dIframe.contentWindow.postMessage(JSON.stringify({ action: 'load', autosave: 0, xml: payload }), '*');
+            }
+          } catch(e) {}
+        }
+      });
     } else {
       // Mermaid: setup placeholder and queue rendering
       var mId = 'mermaid-render-' + (++mCount) + '-' + Date.now();

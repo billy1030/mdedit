@@ -24,7 +24,8 @@ import {
   Code,
   Sparkles,
   Columns,
-  FilePlus
+  FilePlus,
+  FileUp,
 } from 'lucide-react';
 import { DirectArticleEditor } from './components/DirectArticleEditor';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
@@ -43,6 +44,15 @@ export function App() {
   const [isSaved, setIsSaved] = useState(true);
   const [viewMode, setViewMode] = useState<EditViewMode>('wysiwyg');
   const [contentWidth, setContentWidth] = useState<number>(82);
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('mdedit_split_ratio');
+      if (saved) return Number(saved) || 50;
+    } catch (e) {}
+    return 50;
+  });
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
   const [docRevision, setDocRevision] = useState<number>(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
   const [dirName, setDirName] = useState<string | null>(null);
@@ -53,7 +63,41 @@ export function App() {
   const [nativeDirPath, setNativeDirPath] = useState<string | null>(null);
 
   const dirInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const codeTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Handle mouse dragging for split view resizer
+  useEffect(() => {
+    if (!isResizingSplit) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!splitContainerRef.current) return;
+      const rect = splitContainerRef.current.getBoundingClientRect();
+      const newRatio = ((e.clientX - rect.left) / rect.width) * 100;
+      // Clamp between 20% and 80%
+      const clamped = Math.min(Math.max(newRatio, 20), 80);
+      setSplitRatio(clamped);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingSplit(false);
+      try {
+        localStorage.setItem('mdedit_split_ratio', String(Math.round(splitRatio)));
+      } catch (e) {}
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizingSplit, splitRatio]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -173,6 +217,86 @@ export function App() {
     } catch (err) {
       console.error('Tauri readDir failed:', err);
     }
+  };
+
+  // Open individual file (Tauri or Web File API)
+  const handleOpenFile = async () => {
+    // 1. Tauri Desktop
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const selected = await open({
+          multiple: false,
+          filters: [{ name: 'Markdown / Text', extensions: ['md', 'markdown', 'txt'] }],
+          title: 'Open File',
+        });
+        if (selected && typeof selected === 'string') {
+          try {
+            const { readTextFile } = await import('@tauri-apps/plugin-fs');
+            const text = await readTextFile(selected);
+            setContent(text);
+                        setActiveFileId(selected);
+            setIsSaved(true);
+            setDocRevision((r) => r + 1);
+
+            const normalized = selected.replace(/\\/g, '/');
+            const lastSlash = normalized.lastIndexOf('/');
+            if (lastSlash !== -1) {
+              const folder = selected.substring(0, lastSlash);
+              if (folder) scanNativeDirectory(folder);
+            }
+          } catch (err) {
+            console.error('Failed to read file:', err);
+          }
+          return;
+        }
+      } catch (err) {
+        console.warn('Tauri open file dialog error:', err);
+      }
+    }
+
+    // 2. Web File System Access API
+    if ('showOpenFilePicker' in window) {
+      try {
+        const [fileHandle] = await (window as any).showOpenFilePicker({
+          types: [
+            {
+              description: 'Markdown / Text Files',
+              accept: { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] }
+            }
+          ],
+          multiple: false
+        });
+        if (fileHandle) {
+          const file = await fileHandle.getFile();
+          const text = await file.text();
+          setContent(text);
+          setActiveFileId(file.name);
+                    setIsSaved(true);
+          setDocRevision((r) => r + 1);
+          return;
+        }
+      } catch (err: any) {
+        if (err.name === 'AbortError') return;
+        console.warn('showOpenFilePicker failed, falling back:', err);
+      }
+    }
+
+    // 3. Fallback input element
+    if (fileInputRef.current) {
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setContent(text);
+    setActiveFileId(file.name);
+        setIsSaved(true);
+    setDocRevision((r) => r + 1);
+    e.target.value = '';
   };
 
   // Select Directory triggered by Open button
@@ -397,6 +521,150 @@ export function App() {
               />
             </div>
           </div>
+        </div>
+
+        {/* File Actions: New, Open File, Open Folder, Save, Export MD, Export HTML */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {/* New Document Button */}
+          <button
+            onClick={handleNewDocument}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+            title="New Document"
+          >
+            <FilePlus size={15} />
+          </button>
+
+          {/* Hidden File Input (Fallback) */}
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleFileInputChange}
+            accept=".md,.markdown,.txt"
+            style={{ display: 'none' }}
+          />
+
+          {/* Open File Button */}
+          <button
+            onClick={handleOpenFile}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+            title="Open File (.md, .txt)"
+          >
+            <FileUp size={15} />
+          </button>
+
+          {/* Hidden Directory Input (Fallback) */}
+          <input
+            type="file"
+            ref={dirInputRef}
+            onChange={handleDirectoryInputChange}
+            // @ts-ignore
+            webkitdirectory=""
+            directory=""
+            multiple
+            style={{ display: 'none' }}
+          />
+
+          {/* Browse Directory / Open Folder Button */}
+          <button
+            onClick={handleOpenDirectory}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+            title="Browse Directory / Open Folder"
+          >
+            <FolderOpen size={15} />
+          </button>
+
+          {/* Save to Local Storage */}
+          <button
+            onClick={handleSaveToLocal}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+            title="Save (Local Storage)"
+          >
+            <Save size={15} />
+          </button>
+
+          {/* Export Markdown (.md) */}
+          <button
+            onClick={handleExportMarkdown}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+            title="Export Markdown (.md)"
+          >
+            <Download size={15} />
+          </button>
+
+          {/* Export Standalone HTML */}
+          <button
+            onClick={handleExportHtml}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+            title="Export Standalone HTML (with Diagrams & Styles)"
+          >
+            <FileText size={15} />
+          </button>
         </div>
 
         {/* Center: SLS Function Toolbar (B, I, H1, H2, H3, Lists, Diagrams, etc.) */}
@@ -628,119 +896,6 @@ export function App() {
             />
           </div>
 
-          <div style={{ width: '1px', height: '18px', background: 'var(--border)', margin: '0 2px' }} />
-
-          {/* New Document Button */}
-          <button
-            onClick={handleNewDocument}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '32px',
-              height: '32px',
-              borderRadius: '6px',
-              backgroundColor: 'var(--btn-bg)',
-              color: 'var(--text-main)',
-              border: '1px solid var(--border)',
-              cursor: 'pointer',
-            }}
-            title="New Document"
-          >
-            <FilePlus size={15} />
-          </button>
-
-          {/* Hidden Directory Input (Fallback) */}
-          <input
-            type="file"
-            ref={dirInputRef}
-            onChange={handleDirectoryInputChange}
-            // @ts-ignore
-            webkitdirectory=""
-            directory=""
-            multiple
-            style={{ display: 'none' }}
-          />
-
-          {/* Browse Directory Button */}
-          <button
-            onClick={handleOpenDirectory}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '32px',
-              height: '32px',
-              borderRadius: '6px',
-              backgroundColor: 'var(--btn-bg)',
-              color: 'var(--text-main)',
-              border: '1px solid var(--border)',
-              cursor: 'pointer',
-            }}
-            title="Browse Directory / Select Folder"
-          >
-            <FolderOpen size={15} />
-          </button>
-
-          {/* Save to Local Storage */}
-          <button
-            onClick={handleSaveToLocal}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '32px',
-              height: '32px',
-              borderRadius: '6px',
-              backgroundColor: 'var(--btn-bg)',
-              color: 'var(--text-main)',
-              border: '1px solid var(--border)',
-              cursor: 'pointer',
-            }}
-            title="Save (Local Storage)"
-          >
-            <Save size={15} />
-          </button>
-
-          {/* Export Markdown (.md) */}
-          <button
-            onClick={handleExportMarkdown}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '32px',
-              height: '32px',
-              borderRadius: '6px',
-              backgroundColor: 'var(--btn-bg)',
-              color: 'var(--text-main)',
-              border: '1px solid var(--border)',
-              cursor: 'pointer',
-            }}
-            title="Export Markdown (.md)"
-          >
-            <Download size={15} />
-          </button>
-
-          {/* Export Standalone HTML (styled same as other toolbar buttons) */}
-          <button
-            onClick={handleExportHtml}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '32px',
-              height: '32px',
-              borderRadius: '6px',
-              backgroundColor: 'var(--btn-bg)',
-              color: 'var(--text-main)',
-              border: '1px solid var(--border)',
-              cursor: 'pointer',
-            }}
-            title="Export Standalone HTML (with Diagrams & Styles)"
-          >
-            <FileText size={15} />
-          </button>
 
           <div style={{ width: '1px', height: '18px', background: 'var(--border)', margin: '0 2px' }} />
 
@@ -891,11 +1046,53 @@ export function App() {
         )}
 
         {viewMode === 'split' && (
-          <div style={{ flex: 1, width: '100%', height: '100%', display: 'flex' }}>
+          <div
+            ref={splitContainerRef}
+            style={{
+              flex: 1,
+              width: '100%',
+              height: '100%',
+              display: 'flex',
+              position: 'relative',
+              overflow: 'hidden'
+            }}
+          >
             {/* Left: Code Editor Pane */}
-            <div style={{ width: '50%', height: '100%', display: 'flex', flexDirection: 'column', borderRight: '1px solid var(--border)', backgroundColor: 'var(--bg-card)' }}>
-              <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border)', fontSize: '11px', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ fontWeight: 600, color: 'var(--accent)' }}>Left: Markdown Editor</span>
+            <div
+              style={{
+                width: `${splitRatio}%`,
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                backgroundColor: 'var(--bg-card)',
+                minWidth: '200px'
+              }}
+            >
+              <div
+                style={{
+                  padding: '8px 16px',
+                  borderBottom: '1px solid var(--border)',
+                  fontSize: '11px',
+                  color: 'var(--text-muted)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontWeight: 600, color: 'var(--accent)' }}>Markdown Code</span>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      padding: '1px 6px',
+                      borderRadius: '4px',
+                      backgroundColor: 'var(--btn-bg)',
+                      border: '1px solid var(--border)'
+                    }}
+                  >
+                    {Math.round(splitRatio)}%
+                  </span>
+                </div>
                 <span>{content.length} characters</span>
               </div>
               <textarea
@@ -920,8 +1117,57 @@ export function App() {
                 spellCheck={false}
               />
             </div>
+
+            {/* Draggable Divider Handle */}
+            <div
+              onMouseDown={() => setIsResizingSplit(true)}
+              onDoubleClick={() => {
+                setSplitRatio(50);
+                try {
+                  localStorage.setItem('mdedit_split_ratio', '50');
+                } catch (e) {}
+              }}
+              style={{
+                width: '8px',
+                height: '100%',
+                cursor: 'col-resize',
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: isResizingSplit ? 'var(--accent)' : 'transparent',
+                borderLeft: '1px solid var(--border)',
+                borderRight: '1px solid var(--border)',
+                transition: 'background-color 0.15s ease',
+                zIndex: 10,
+                flexShrink: 0
+              }}
+              title="Drag to resize panes (Double-click to reset 50%)"
+            >
+              {/* Center visual grip line */}
+              <div
+                style={{
+                  width: '2px',
+                  height: '24px',
+                  borderRadius: '1px',
+                  backgroundColor: isResizingSplit ? '#ffffff' : 'var(--text-muted)',
+                  opacity: 0.6
+                }}
+              />
+            </div>
+
             {/* Right: Live Preview Pane */}
-            <div style={{ width: '50%', height: '100%', overflowY: 'auto', backgroundColor: 'var(--bg-app)', padding: '24px', boxSizing: 'border-box' }}>
+            <div
+              style={{
+                width: `${100 - splitRatio}%`,
+                height: '100%',
+                overflowY: 'auto',
+                backgroundColor: 'var(--bg-app)',
+                padding: '24px',
+                boxSizing: 'border-box',
+                minWidth: '200px'
+              }}
+            >
               <DirectArticleEditor
                 content={content}
                 onChange={handleContentChange}

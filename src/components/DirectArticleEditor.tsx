@@ -267,12 +267,15 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
     }
     const parsed = parseMarkdownToSections(activeMarkdown);
     setSections(parsed);
-    sectionRefs.current.forEach((el, idx) => {
-      if (el && parsed[idx]) {
-        el.innerHTML = parsed[idx].textHtml;
-        el.setAttribute("data-initialized", "true");
-      }
-    });
+    // Use requestAnimationFrame / timeout to ensure refs are attached to the new DOM nodes
+    setTimeout(() => {
+      sectionRefs.current.forEach((el, idx) => {
+        if (el && parsed[idx]) {
+          el.innerHTML = parsed[idx].textHtml;
+          el.setAttribute("data-initialized", "true");
+        }
+      });
+    }, 0);
   }, [activeMarkdown]);
 
   const handleInput = () => {

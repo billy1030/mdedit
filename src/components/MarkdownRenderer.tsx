@@ -38,14 +38,17 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
     const drawioBlocks: string[] = [];
 
     // 1. Capture fenced drawio/draw.io blocks or xml blocks containing mxfile/mxGraphModel
-    clean = clean.replace(/`{3,}(?:drawio|draw\.io|xml)?\s*([\s\S]*?`{3,}|$)/gi, (match, innerContent) => {
-      const trimmedInner = innerContent.replace(/`{3,}$/, '').trim();
-      if (isDrawioXml(trimmedInner)) {
-        const token = `MINIBOTDRAWIOBLOCKTOKEN${drawioBlocks.length}ENDTOKEN`;
-        drawioBlocks.push(trimmedInner);
-        return `\n\n${token}\n\n`;
-      }
-      return match;
+    clean = clean.replace(/(?:^|\n)(`{3,}|~{3,})(?:drawio|draw\.io|mxfile)[^\n]*\r?\n([\s\S]*?)\r?\n\1/gi, (_match, _fence, code) => {
+      const cleanCode = code.replace(/^`+|`+$/g, '').trim();
+      const token = `MINIBOTDRAWIOBLOCKTOKEN${drawioBlocks.length}ENDTOKEN`;
+      drawioBlocks.push(cleanCode);
+      return `\n\n${token}\n\n`;
+    });
+    clean = clean.replace(/(?:^|\n)(`{3,}|~{3,})(?:xml)?[^\n]*\r?\n\s*(<mxfile[\s\S]*?<\/mxfile>|<diagram[\s\S]*?<\/diagram>)\s*\r?\n\1/gi, (_match, _fence, code) => {
+      const cleanCode = code.replace(/^`+|`+$/g, '').trim();
+      const token = `MINIBOTDRAWIOBLOCKTOKEN${drawioBlocks.length}ENDTOKEN`;
+      drawioBlocks.push(cleanCode);
+      return `\n\n${token}\n\n`;
     });
 
     // 2. Capture standalone <mxfile>...</mxfile> blocks
@@ -69,7 +72,6 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       } else {
         // SVG was truncated mid-generation: close open tags and add </svg> so it can render safely
         cleanSvgStr = cleanSvgStr.trim();
-        // Remove trailing incomplete tag if cut off mid-attribute e.g. <text font-size="
         cleanSvgStr = cleanSvgStr.replace(/<[^>]*$/, '');
         cleanSvgStr += '\n</g>\n</svg>';
       }
@@ -77,10 +79,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       return cleanSvgStr.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#[xX][0-9a-fA-F]+);)/g, '&amp;');
     };
 
-    // First capture fenced SVG blocks (both completed and unclosed/truncated fences)
-    clean = clean.replace(/`{3,}(?:xml|html|svg)?\s*([\s\S]*?<svg[\s\S]*?)(?:<\/svg>\s*`{3,}|`{3,}|$)/gi, (match, svgContent) => {
-      // Only treat as SVG if it has <svg tag
-      if (!svgContent.includes('<svg')) return match;
+    // First capture fenced SVG blocks (strict newline fence matching)
+    clean = clean.replace(/(?:^|\n)(`{3,}|~{3,})(?:xml|html|svg)?[^\n]*\r?\n\s*(<svg[\s\S]*?<\/svg>)\s*\r?\n\1/gi, (_match, _fence, svgContent) => {
       const token = `MINIBOTSVGBLOCKTOKEN${svgBlocks.length}ENDTOKEN`;
       svgBlocks.push(sanitizeSvgXML(svgContent.trim()));
       return `\n\n${token}\n\n`;

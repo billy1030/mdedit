@@ -18,6 +18,9 @@ export interface DirectoryFileItem {
   handle?: FileSystemFileHandle;
   file?: File;
   isMarkdown: boolean;
+  size?: number;
+  mtime?: Date | null;
+  birthtime?: Date | null;
 }
 
 interface FileSidebarProps {
@@ -29,6 +32,41 @@ interface FileSidebarProps {
   onSelectFile: (fileItem: DirectoryFileItem) => void;
   onOpenDirectory: () => void;
   onRefresh?: () => void;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (bytes === undefined || bytes === null || isNaN(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(1)} MB`;
+}
+
+function formatFileDate(date?: Date | null): string {
+  if (!date) return '';
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return '';
+
+  const now = new Date();
+  const isSameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+  if (isSameDay) {
+    return timeStr;
+  }
+
+  const isSameYear = d.getFullYear() === now.getFullYear();
+  const dateStr = isSameYear
+    ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  return `${dateStr} ${timeStr}`;
 }
 
 export const FileSidebar: React.FC<FileSidebarProps> = ({
@@ -107,7 +145,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   return (
     <aside
       style={{
-        width: '260px',
+        width: '280px',
         borderRight: '1px solid var(--border)',
         backgroundColor: 'var(--bg-toolbar)',
         display: 'flex',
@@ -143,6 +181,24 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
           >
             {dirName || 'Workspace'}
           </span>
+          {files.length > 0 && (
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 700,
+                padding: '1px 6px',
+                borderRadius: '10px',
+                backgroundColor: 'var(--accent-glow, rgba(2, 132, 199, 0.12))',
+                color: 'var(--accent, #0284c7)',
+                border: '1px solid var(--border)',
+                flexShrink: 0,
+                lineHeight: '1.4',
+              }}
+              title={`${files.length} document${files.length === 1 ? '' : 's'}`}
+            >
+              {files.length}
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -295,8 +351,21 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
             No matching files
           </div>
         ) : (
-          filteredFiles.map((f) => {
+          filteredFiles.map((f, index) => {
             const isActive = f.id === activeFileId;
+            const sizeStr = formatFileSize(f.size);
+            const dateStr = formatFileDate(f.mtime || f.birthtime);
+            const hasMeta = Boolean(sizeStr || dateStr);
+
+            const tooltip = [
+              f.name,
+              sizeStr ? `Size: ${sizeStr}` : '',
+              f.mtime ? `Modified: ${new Date(f.mtime).toLocaleString()}` : '',
+              f.birthtime ? `Created: ${new Date(f.birthtime).toLocaleString()}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+
             return (
               <button
                 key={f.id}
@@ -324,23 +393,80 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                 onMouseLeave={(e) => {
                   if (!isActive) e.currentTarget.style.backgroundColor = 'transparent';
                 }}
-                title={f.name}
+                title={tooltip}
               >
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 600,
+                    minWidth: '20px',
+                    height: '20px',
+                    padding: '0 4px',
+                    borderRadius: '4px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: isActive ? 'var(--accent)' : 'var(--btn-bg)',
+                    color: isActive ? '#ffffff' : 'var(--text-muted)',
+                    border: '1px solid var(--border)',
+                    flexShrink: 0,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                  title={`#${index + 1}`}
+                >
+                  {index + 1}
+                </span>
                 {f.isMarkdown ? (
                   <FileText size={15} style={{ flexShrink: 0, color: isActive ? 'var(--accent)' : 'var(--text-muted)' }} />
                 ) : (
                   <FileCode size={15} style={{ flexShrink: 0, color: 'var(--text-muted)' }} />
                 )}
-                <span
+                <div
                   style={{
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    minWidth: 0,
                     flex: 1,
+                    gap: '1px',
                   }}
                 >
-                  {f.name}
-                </span>
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      fontSize: '12px',
+                      lineHeight: '1.3',
+                    }}
+                  >
+                    {f.name}
+                  </span>
+                  {hasMeta && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                        fontSize: '10px',
+                        color: isActive ? 'var(--accent)' : 'var(--text-muted)',
+                        opacity: isActive ? 0.85 : 0.65,
+                        lineHeight: '1.2',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {dateStr || ''}
+                      </span>
+                      {sizeStr && (
+                        <span style={{ flexShrink: 0, fontWeight: 500, fontVariantNumeric: 'tabular-nums' }}>
+                          {sizeStr}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </button>
             );
           })
