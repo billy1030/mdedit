@@ -448,19 +448,20 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: '6px',
-                        fontSize: '10px',
+                        fontSize: '10.5px',
                         color: isActive ? 'var(--accent)' : 'var(--text-muted)',
-                        opacity: isActive ? 0.85 : 0.65,
+                        opacity: isActive ? 0.9 : 0.75,
                         lineHeight: '1.2',
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
+                        marginTop: '1px',
                       }}
                     >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {dateStr || ''}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>
+                        {dateStr || '--'}
                       </span>
                       {sizeStr && (
-                        <span style={{ flexShrink: 0, fontWeight: 500, fontVariantNumeric: 'tabular-nums' }}>
+                        <span style={{ flexShrink: 0, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
                           {sizeStr}
                         </span>
                       )}

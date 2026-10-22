@@ -3,6 +3,7 @@ import { marked } from "marked";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { SvgDiagramViewer } from "./SvgDiagramViewer";
 import { DrawioViewer } from "./DrawioViewer";
+import { enableTableColumnResize } from "../utils/tableResizer";
 
 interface DirectArticleEditorProps {
   markdown?: string;
@@ -16,6 +17,7 @@ interface DirectArticleEditorProps {
 
 interface EditorSection {
   textHtml: string;
+  rawMarkdown?: string;
   mermaidCode?: string;
   svgCode?: string;
   drawioCode?: string;
@@ -96,6 +98,7 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
           const textHtml = marked.parse(piece, { async: false }) as string;
           parsedSections.push({
             textHtml,
+            rawMarkdown: piece,
             id: `sec_${counter++}`
           });
         }
@@ -122,6 +125,7 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
       const textHtml = marked.parse(remainingPiece, { async: false }) as string;
       parsedSections.push({
         textHtml,
+        rawMarkdown: remainingPiece,
         mermaidCode: trailingMermaidCode,
         id: trailingMermaidCode ? `mermaid_${counter++}` : `sec_${counter++}`
       });
@@ -141,6 +145,15 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
     const tailText = md.slice(lastIndex);
     splitTextAndDiagramTokens(tailText);
 
+    // If document is completely empty or has no sections, provide an initial editable section
+    if (parsedSections.length === 0) {
+      parsedSections.push({
+        textHtml: "<p><br></p>",
+        rawMarkdown: "",
+        id: `sec_${counter++}`
+      });
+    }
+
     return parsedSections;
   };
 
@@ -154,6 +167,11 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
         if (node.nodeType !== Node.ELEMENT_NODE) return "";
 
         const el = node as HTMLElement;
+        // Ignore column resize handles injected into the DOM
+        if (el.classList && el.classList.contains("table-col-resizer")) {
+          return "";
+        }
+
         const tag = el.tagName.toLowerCase();
         const childrenText = Array.from(el.childNodes).map(walk).join("");
 
@@ -178,6 +196,10 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
           case "em":
           case "i":
             return `*${childrenText}*`;
+          case "del":
+          case "s":
+          case "strike":
+            return `~~${childrenText}~~`;
           case "code":
             if (el.parentElement && el.parentElement.tagName.toLowerCase() === "pre") {
               return childrenText;
@@ -218,10 +240,32 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
             const rows = Array.from(el.querySelectorAll("tr"));
             if (rows.length === 0) return "";
             const headerRow = rows[0];
-            const ths = Array.from(headerRow.querySelectorAll("th, td")).map(c => (c.textContent || "").trim());
-            let mdTable = `\n\n| ${ths.join(" | ")} |\n| ${ths.map(() => ":---").join(" | ")} |\n`;
+            const thElements = Array.from(headerRow.querySelectorAll<HTMLTableCellElement>("th, td"));
+            const serializeCell = (cell: HTMLElement) => {
+              return Array.from(cell.childNodes)
+                .map(walk)
+                .join("")
+                .replace(/\n+/g, " ")
+                .trim();
+            };
+
+            const ths = thElements.map(serializeCell);
+
+            // Check if column widths have been customized
+            const widthsFromDataset = (el as HTMLTableElement).dataset.colWidths;
+            const widthsFromStyles = thElements.map(t => t.style.width || "").filter(Boolean);
+            let directive = "";
+
+            if (widthsFromDataset) {
+              directive = `<!-- table-widths: ${widthsFromDataset} -->\n`;
+            } else if (widthsFromStyles.length > 0) {
+              const widths = thElements.map(t => t.style.width || (t.offsetWidth ? `${t.offsetWidth}px` : "auto"));
+              directive = `<!-- table-widths: ${widths.join(", ")} -->\n`;
+            }
+
+            let mdTable = `\n\n${directive}| ${ths.join(" | ")} |\n| ${ths.map(() => ":---").join(" | ")} |\n`;
             for (let r = 1; r < rows.length; r++) {
-              const tds = Array.from(rows[r].querySelectorAll("td")).map(c => (c.textContent || "").trim());
+              const tds = Array.from(rows[r].querySelectorAll("td")).map(serializeCell);
               mdTable += `| ${tds.join(" | ")} |\n`;
             }
             return `${mdTable}\n`;
@@ -229,7 +273,10 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
           case "br":
             return "\n";
           case "div":
-            return `\n${childrenText}\n`;
+          case "tbody":
+          case "thead":
+          case "tfoot":
+            return childrenText;
           default:
             return childrenText;
         }
@@ -241,7 +288,11 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
     let fullMarkdown = "";
     sections.forEach((sec, idx) => {
       const domNode = sectionRefs.current[idx];
-      const textMd = domNode ? serializeSectionDom(domNode).trim() : "";
+      let textMd = domNode ? serializeSectionDom(domNode).trim() : "";
+      // If DOM serialization yielded empty but we had original rawMarkdown, protect against accidental clear
+      if (!textMd && sec.rawMarkdown && sec.rawMarkdown.trim()) {
+        textMd = sec.rawMarkdown.trim();
+      }
       if (textMd) {
         fullMarkdown += textMd + "\n\n";
       }
@@ -256,7 +307,8 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
       }
     });
 
-    return fullMarkdown.replace(/```\n{3,}/g, "\n\n").trim() + "\n";
+    const result = fullMarkdown.replace(/```\n{3,}/g, "\n\n").trim();
+    return result ? result + "\n" : "";
   };
 
   // Sync external markdown changes into sections
@@ -273,6 +325,9 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
         if (el && parsed[idx]) {
           el.innerHTML = parsed[idx].textHtml;
           el.setAttribute("data-initialized", "true");
+          enableTableColumnResize(el, () => {
+            handleInput();
+          });
         }
       });
     }, 0);
@@ -281,6 +336,11 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
   const handleInput = () => {
     isInternalChangeRef.current = true;
     const newMd = serializeAllSectionsToMarkdown();
+    // Safety Circuit Breaker: prevent wiping content unexpectedly
+    if (activeMarkdown && activeMarkdown.trim().length > 30 && newMd.trim().length <= 1) {
+      console.warn("MDEdit: Prevented accidental document wipeout during WYSIWYG editing.");
+      return;
+    }
     onChange(newMd);
   };
 
@@ -312,6 +372,12 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
 
       {/* Document Sheet (Styled according to Header Width % Slider, extends to bottom) */}
       <div
+        onClick={(e) => {
+          // If clicked in whitespace of document sheet, focus the last or only editable block
+          if (e.target === e.currentTarget && sectionRefs.current[0]) {
+            sectionRefs.current[0].focus();
+          }
+        }}
         style={{
           width: isSplitView ? "100%" : `${contentWidth}%`,
           maxWidth: isSplitView ? "100%" : "1400px",
@@ -330,7 +396,8 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
           display: "flex",
           flexDirection: "column",
           gap: "1.25rem",
-          transition: "width 0.15s ease-out"
+          transition: "width 0.15s ease-out",
+          cursor: "text"
         }}
       >
         {sections.map((sec, idx) => (
@@ -347,13 +414,15 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
               contentEditable={true}
               suppressContentEditableWarning={true}
               onInput={handleInput}
+              data-placeholder="Start typing your markdown here..."
               className="markdown-body wysiwyg-canvas"
               style={{
                 outline: "none",
-                minHeight: sec.textHtml ? "24px" : "0px",
+                minHeight: sections.length === 1 ? "300px" : sec.textHtml ? "24px" : "16px",
                 lineHeight: "1.7",
                 fontSize: "15px",
-                color: "var(--text-main, #0f172a)"
+                color: "var(--text-main, #0f172a)",
+                cursor: "text"
               }}
             />
 

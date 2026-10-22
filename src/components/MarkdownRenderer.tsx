@@ -4,6 +4,7 @@ import { MermaidDiagram } from "./MermaidDiagram";
 import { SvgDiagramViewer } from "./SvgDiagramViewer";
 import { DrawioViewer } from "./DrawioViewer";
 import { isDrawioXml } from "../utils/drawioHelper";
+import { enableTableColumnResize } from "../utils/tableResizer";
 
 // Configure marked options for clean GitHub-flavored markdown
 marked.setOptions({
@@ -219,6 +220,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
 
       pre.appendChild(btn);
     });
+
+    // Enable interactive table column resizing
+    enableTableColumnResize(root);
   }, [segments]);
 
   // If no interactive blocks (mermaid, svg, or drawio) found, render single standard container

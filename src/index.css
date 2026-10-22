@@ -143,6 +143,17 @@ button, input, select, textarea {
   min-width: 0;
 }
 
+/* Empty WYSIWYG canvas placeholder */
+.wysiwyg-canvas:empty::before,
+.wysiwyg-canvas > p:only-child:empty::before,
+.wysiwyg-canvas > p:only-child > br:only-child::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  opacity: 0.5;
+  pointer-events: none;
+  font-style: italic;
+}
+
 .markdown-body h1,
 .markdown-body h2,
 .markdown-body h3,
@@ -295,13 +306,52 @@ button, input, select, textarea {
 .markdown-body th,
 .markdown-body td {
   border: 1px solid var(--border-color);
-  padding: 8px 12px;
+  padding: 8px 14px;
   text-align: left;
+  position: relative;
+  box-sizing: border-box;
 }
 
 .markdown-body th {
   background: var(--bg-card);
   font-weight: 600;
+  user-select: none;
+}
+
+/* Table Column Resizer Handle */
+.table-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+  z-index: 10;
+  transition: background-color 0.15s ease;
+}
+
+.table-col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  left: 2px;
+  width: 2px;
+  background-color: var(--border-color);
+  opacity: 0.6;
+  border-radius: 1px;
+}
+
+.table-col-resizer:hover,
+.table-col-resizer.resizing {
+  background-color: var(--accent);
+}
+
+.table-col-resizer:hover::after,
+.table-col-resizer.resizing::after {
+  background-color: #ffffff;
+  opacity: 1;
 }
 
 .markdown-body tr:nth-child(even) {
@@ -983,4 +1033,65 @@ html.dark .modal-turn-scroll::-webkit-scrollbar-thumb:hover {
   border-bottom-left-radius: 0 !important;
   border-bottom-right-radius: 0 !important;
   margin-bottom: 0 !important;
+}
+/* Modern, Instant HTML Tooltip System (Works seamlessly in WebView2/Tauri and Web) */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::before {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: -32px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-4px);
+  background: rgba(15, 23, 42, 0.92);
+  color: #ffffff;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  border-radius: 5px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  z-index: 999999;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+[data-tip]::after {
+  content: '';
+  position: absolute;
+  bottom: -8px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-4px);
+  border-width: 4px;
+  border-style: solid;
+  border-color: transparent transparent rgba(15, 23, 42, 0.92) transparent;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  z-index: 999999;
+}
+
+[data-tip]:hover::before,
+[data-tip]:hover::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+  transition-delay: 0.12s;
+}
+
+html.dark [data-tip]::before {
+  background: rgba(30, 41, 59, 0.96);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+html.dark [data-tip]::after {
+  border-color: transparent transparent rgba(30, 41, 59, 0.96) transparent;
 }

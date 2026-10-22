@@ -26,12 +26,14 @@ import {
   Columns,
   FilePlus,
   FileUp,
+  Loader2,
 } from 'lucide-react';
 import { DirectArticleEditor } from './components/DirectArticleEditor';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { FileSidebar, DirectoryFileItem } from './components/FileSidebar';
 import { DEFAULT_MARKDOWN } from './constants/defaultMarkdown';
 import { generateStandaloneExportHtml } from './utils/htmlExport';
+import { exportToWord } from './utils/wordExport';
 
 type ThemeMode = 'dark' | 'light' | 'warm';
 type EditViewMode = 'code' | 'wysiwyg' | 'split';
@@ -42,6 +44,7 @@ export function App() {
     return (localStorage.getItem('mdedit_theme') as ThemeMode) || 'light';
   });
   const [isSaved, setIsSaved] = useState(true);
+  const [isExportingWord, setIsExportingWord] = useState(false);
   const [viewMode, setViewMode] = useState<EditViewMode>('wysiwyg');
   const [contentWidth, setContentWidth] = useState<number>(82);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
@@ -58,6 +61,8 @@ export function App() {
   const [dirName, setDirName] = useState<string | null>(null);
   const [dirFiles, setDirFiles] = useState<DirectoryFileItem[]>([]);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [activeFileHandle, setActiveFileHandle] = useState<any | null>(null);
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
 
   const [nativeDirPath, setNativeDirPath] = useState<string | null>(null);
@@ -65,6 +70,18 @@ export function App() {
   const dirInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const codeTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Keyboard shortcut: Ctrl+S / Cmd+S to Save
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveDocument();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [content, activeFilePath, activeFileHandle]);
 
   // Handle mouse dragging for split view resizer
   useEffect(() => {
@@ -110,7 +127,74 @@ export function App() {
     setIsSaved(false);
   };
 
-  const handleSaveToLocal = () => {
+  // Smart Save: Writes directly to disk in Tauri or via File System API, fallback to localStorage/download
+  const handleSaveDocument = async () => {
+    // Safety Circuit Breaker: prevent wiping disk file if content became empty or single character
+    if (content.trim().length <= 1) {
+      const stored = localStorage.getItem('mdedit_content') || '';
+      if (stored.trim().length > 30) {
+        console.warn('Blocked accidental save of near-empty document over existing content.');
+        alert('安全防護：檢測到當前文檔內容近乎空白，已阻止覆蓋磁碟檔案，以防資料丟失！');
+        return;
+      }
+    }
+
+    // 1. Tauri Desktop: Save to native file path if opened
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      if (activeFilePath) {
+        try {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('write_file_content', { path: activeFilePath, content });
+          } catch {
+            const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+            await writeTextFile(activeFilePath, content);
+          }
+          localStorage.setItem('mdedit_content', content);
+          setIsSaved(true);
+          return;
+        } catch (err) {
+          console.error('Failed to write to file in Tauri:', err);
+        }
+      } else {
+        // If no file path, open Save As dialog
+        try {
+          const { save } = await import('@tauri-apps/plugin-dialog');
+          const filePath = await save({
+            filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }],
+            title: 'Save Markdown Document',
+            defaultPath: 'document.md',
+          });
+          if (filePath) {
+            const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+            await writeTextFile(filePath, content);
+            setActiveFilePath(filePath);
+            setActiveFileId(filePath);
+            localStorage.setItem('mdedit_content', content);
+            setIsSaved(true);
+            return;
+          }
+        } catch (err) {
+          console.error('Tauri save dialog error:', err);
+        }
+      }
+    }
+
+    // 2. Web Browser: Save via active FileSystemFileHandle if available
+    if (activeFileHandle && 'createWritable' in activeFileHandle) {
+      try {
+        const writable = await activeFileHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        localStorage.setItem('mdedit_content', content);
+        setIsSaved(true);
+        return;
+      } catch (err) {
+        console.warn('FileSystemFileHandle write failed, fallback:', err);
+      }
+    }
+
+    // 3. Fallback: Save to localStorage and notify
     localStorage.setItem('mdedit_content', content);
     setIsSaved(true);
   };
@@ -126,25 +210,106 @@ export function App() {
     setDocRevision((r) => r + 1);
   };
 
-  const handleExportMarkdown = () => {
+  const handleExportMarkdown = async () => {
+    const baseName = activeFilePath
+      ? activeFilePath.split(/[\\/]/).pop()?.replace(/\.[^/.]+$/, '') || 'document'
+      : 'document';
+    const filename = `${baseName}.md`;
+
+    // 1. Tauri Desktop: native Save As dialog
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      try {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const filePath = await save({
+          filters: [{ name: 'Markdown (*.md)', extensions: ['md', 'markdown', 'txt'] }],
+          title: 'Export Markdown Document',
+          defaultPath: filename,
+        });
+        if (filePath) {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('write_file_content', { path: filePath, content });
+          } catch {
+            const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+            await writeTextFile(filePath, content);
+          }
+        }
+        return;
+      } catch (err) {
+        console.warn('Tauri export markdown failed, falling back to web:', err);
+      }
+    }
+
+    // 2. Web browser standard download
     const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'document.md';
+    a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
-  const handleExportHtml = () => {
-    const html = generateStandaloneExportHtml(content, 'MDEdit Export Document');
+  const handleExportHtml = async () => {
+    const baseName = activeFilePath
+      ? activeFilePath.split(/[\\/]/).pop()?.replace(/\.[^/.]+$/, '') || 'document'
+      : 'document';
+    const filename = `${baseName}-export.html`;
+    const html = generateStandaloneExportHtml(content, `${baseName} - MDEdit Export`);
+
+    // 1. Tauri Desktop: native Save As dialog
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      try {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const filePath = await save({
+          filters: [{ name: 'Standalone HTML Document (*.html)', extensions: ['html', 'htm'] }],
+          title: 'Export Standalone HTML Document',
+          defaultPath: filename,
+        });
+        if (filePath) {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('write_file_content', { path: filePath, content: html });
+          } catch {
+            const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+            await writeTextFile(filePath, html);
+          }
+        }
+        return;
+      } catch (err) {
+        console.warn('Tauri export HTML failed, falling back to web:', err);
+      }
+    }
+
+    // 2. Web browser standard download
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'document-export.html';
+    a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportWord = async () => {
+    if (isExportingWord) return;
+    setIsExportingWord(true);
+    try {
+      const baseName = activeFilePath
+        ? activeFilePath.split(/[\\/]/).pop()?.replace(/\.[^/.]+$/, '') || 'document'
+        : 'document';
+      const filename = `${baseName}.docx`;
+      await exportToWord(content, filename, baseName);
+    } catch (err) {
+      console.error('Word export error:', err);
+      alert('Word 檔案匯出失敗，請檢查內容或重試。');
+    } finally {
+      setIsExportingWord(false);
+    }
   };
 
   // Helper to read directory via File System Access API
@@ -156,11 +321,22 @@ export function App() {
         if (entry.kind === 'file') {
           const lower = name.toLowerCase();
           const isMd = lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.txt');
+          let size: number | undefined;
+          let mtime: Date | null = null;
+          try {
+            const file = await (entry as FileSystemFileHandle).getFile();
+            size = file.size;
+            mtime = file.lastModified ? new Date(file.lastModified) : null;
+          } catch (e) {
+            // Ignore error reading file metadata
+          }
           items.push({
             id: name,
             name,
             handle: entry as FileSystemFileHandle,
             isMarkdown: isMd,
+            size,
+            mtime,
           });
         }
       }
@@ -183,7 +359,7 @@ export function App() {
   // Scan directory via Tauri native plugin-fs
   const scanNativeDirectory = async (folderPath: string) => {
     try {
-      const { readDir } = await import('@tauri-apps/plugin-fs');
+      const { readDir, stat } = await import('@tauri-apps/plugin-fs');
       const entries = await readDir(folderPath);
       const items: DirectoryFileItem[] = [];
 
@@ -193,11 +369,24 @@ export function App() {
           const isMd = lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.txt');
           const sep = folderPath.includes('\\') ? '\\' : '/';
           const fullPath = folderPath.endsWith(sep) ? `${folderPath}${entry.name}` : `${folderPath}${sep}${entry.name}`;
+          let size: number | undefined;
+          let mtime: Date | null = null;
+          try {
+            const info = await stat(fullPath);
+            size = info.size;
+            if (info.mtime) {
+              mtime = new Date(info.mtime);
+            }
+          } catch (e) {
+            // Ignore stat errors for individual files
+          }
           items.push({
             id: fullPath,
             name: entry.name,
             nativePath: fullPath,
             isMarkdown: isMd,
+            size,
+            mtime,
           });
         }
       }
@@ -219,6 +408,77 @@ export function App() {
     }
   };
 
+  // Open individual file by native path (used for initial launch, Explorer "Open With", single-instance events)
+  const openFileByNativePath = async (filePath: string) => {
+    try {
+      let text = '';
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          text = await invoke<string>('read_file_content', { path: filePath });
+        } catch {
+          const { readTextFile } = await import('@tauri-apps/plugin-fs');
+          text = await readTextFile(filePath);
+        }
+      }
+
+      setContent(text);
+      setActiveFileId(filePath);
+      setActiveFilePath(filePath);
+      setActiveFileHandle(null);
+      setIsSaved(true);
+      setDocRevision((r) => r + 1);
+
+      // Automatically scan parent directory into sidebar
+      const normalized = filePath.replace(/\\/g, '/');
+      const lastSlash = normalized.lastIndexOf('/');
+      if (lastSlash !== -1) {
+        const folder = filePath.substring(0, lastSlash);
+        if (folder) scanNativeDirectory(folder);
+      }
+    } catch (err) {
+      console.error('Failed to open file by native path:', filePath, err);
+    }
+  };
+
+  // Handle file passed via CLI / Explorer "Open With" or single-instance event in Tauri
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+      return;
+    }
+
+    let unlisten: (() => void) | undefined;
+
+    const initTauriFileOpen = async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const { listen } = await import('@tauri-apps/api/event');
+
+        // 1. Check for initial file passed when app was launched (e.g. Explorer right click -> Open With)
+        const initialFile = await invoke<string | null>('get_initial_file');
+        if (initialFile) {
+          await openFileByNativePath(initialFile);
+        }
+
+        // 2. Listen for "open-file" events when user opens a file while app is already running
+        const unlistenFn = await listen<string>('open-file', async (event) => {
+          if (event.payload) {
+            await openFileByNativePath(event.payload);
+          }
+        });
+        unlisten = unlistenFn;
+      } catch (err) {
+        console.warn('Tauri open file listener setup failed:', err);
+      }
+    };
+
+    initTauriFileOpen();
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   // Open individual file (Tauri or Web File API)
   const handleOpenFile = async () => {
     // 1. Tauri Desktop
@@ -231,23 +491,7 @@ export function App() {
           title: 'Open File',
         });
         if (selected && typeof selected === 'string') {
-          try {
-            const { readTextFile } = await import('@tauri-apps/plugin-fs');
-            const text = await readTextFile(selected);
-            setContent(text);
-                        setActiveFileId(selected);
-            setIsSaved(true);
-            setDocRevision((r) => r + 1);
-
-            const normalized = selected.replace(/\\/g, '/');
-            const lastSlash = normalized.lastIndexOf('/');
-            if (lastSlash !== -1) {
-              const folder = selected.substring(0, lastSlash);
-              if (folder) scanNativeDirectory(folder);
-            }
-          } catch (err) {
-            console.error('Failed to read file:', err);
-          }
+          await openFileByNativePath(selected);
           return;
         }
       } catch (err) {
@@ -360,6 +604,8 @@ export function App() {
         relativePath: relPath,
         file: file,
         isMarkdown: isMd,
+        size: file.size,
+        mtime: file.lastModified ? new Date(file.lastModified) : null,
       });
     }
 
@@ -380,13 +626,24 @@ export function App() {
     try {
       let text = '';
       if (fileItem.nativePath) {
-        const { readTextFile } = await import('@tauri-apps/plugin-fs');
-        text = await readTextFile(fileItem.nativePath);
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          text = await invoke<string>('read_file_content', { path: fileItem.nativePath });
+        } catch {
+          const { readTextFile } = await import('@tauri-apps/plugin-fs');
+          text = await readTextFile(fileItem.nativePath);
+        }
+        setActiveFilePath(fileItem.nativePath);
+        setActiveFileHandle(null);
       } else if (fileItem.handle) {
         const file = await fileItem.handle.getFile();
         text = await file.text();
+        setActiveFilePath(fileItem.name);
+        setActiveFileHandle(fileItem.handle);
       } else if (fileItem.file) {
         text = await fileItem.file.text();
+        setActiveFilePath(fileItem.name);
+        setActiveFileHandle(null);
       }
       setContent(text);
       setActiveFileId(fileItem.id);
@@ -540,7 +797,7 @@ export function App() {
               border: '1px solid var(--border)',
               cursor: 'pointer',
             }}
-            title="New Document"
+            title="New Document" data-tip="New Document (Ctrl+N)"
           >
             <FilePlus size={15} />
           </button>
@@ -569,7 +826,7 @@ export function App() {
               border: '1px solid var(--border)',
               cursor: 'pointer',
             }}
-            title="Open File (.md, .txt)"
+            title="Open File (.md, .txt)" data-tip="Open File (.md, .txt)"
           >
             <FileUp size={15} />
           </button>
@@ -601,14 +858,14 @@ export function App() {
               border: '1px solid var(--border)',
               cursor: 'pointer',
             }}
-            title="Browse Directory / Open Folder"
+            title="Browse Directory / Open Folder" data-tip="Browse Directory / Open Folder"
           >
             <FolderOpen size={15} />
           </button>
 
           {/* Save to Local Storage */}
           <button
-            onClick={handleSaveToLocal}
+            onClick={handleSaveDocument}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -621,7 +878,7 @@ export function App() {
               border: '1px solid var(--border)',
               cursor: 'pointer',
             }}
-            title="Save (Local Storage)"
+            title="Save Document" data-tip="Save Document (Ctrl+S)"
           >
             <Save size={15} />
           </button>
@@ -641,7 +898,7 @@ export function App() {
               border: '1px solid var(--border)',
               cursor: 'pointer',
             }}
-            title="Export Markdown (.md)"
+            title="Export Markdown (.md)" data-tip="Export Markdown (.md)"
           >
             <Download size={15} />
           </button>
@@ -661,9 +918,40 @@ export function App() {
               border: '1px solid var(--border)',
               cursor: 'pointer',
             }}
-            title="Export Standalone HTML (with Diagrams & Styles)"
+            title="Export Standalone HTML (.html)" data-tip="Export Standalone HTML (.html)"
           >
             <FileText size={15} />
+          </button>
+
+          {/* Export MS Word (.docx) */}
+          <button
+            onClick={handleExportWord}
+            disabled={isExportingWord}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: isExportingWord ? '#2563eb' : 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: isExportingWord ? 'wait' : 'pointer',
+              position: 'relative',
+              opacity: isExportingWord ? 0.7 : 1,
+            }}
+            title="Export MS Word (.docx)" data-tip="Export MS Word (.docx)"
+          >
+            {isExportingWord ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+                <polyline points="14 2 14 8 20 8" />
+                <path d="M8 13l1.5 5 2-4 2 4 1.5-5" strokeWidth="1.8" />
+              </svg>
+            )}
           </button>
         </div>
 
@@ -674,7 +962,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('**', '**', 'Bold text')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Bold (**text**)"
+            title="Bold (**text**)" data-tip="Bold"
           >
             <Bold size={15} />
           </button>
@@ -682,7 +970,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('*', '*', 'Italic text')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Italic (*text*)"
+            title="Italic (*text*)" data-tip="Italic"
           >
             <Italic size={15} />
           </button>
@@ -694,7 +982,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('# ', '', 'Heading 1')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Heading 1 (#)"
+            title="Heading 1 (#)" data-tip="Heading 1"
           >
             <Heading1 size={15} />
           </button>
@@ -702,7 +990,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('## ', '', 'Heading 2')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Heading 2 (##)"
+            title="Heading 2 (##)" data-tip="Heading 2"
           >
             <Heading2 size={15} />
           </button>
@@ -710,7 +998,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('### ', '', 'Heading 3')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Heading 3 (###)"
+            title="Heading 3 (###)" data-tip="Heading 3"
           >
             <Heading3 size={15} />
           </button>
@@ -722,7 +1010,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('- ', '', 'List item')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Unordered list (-)"
+            title="Unordered list (-)" data-tip="Bullet List"
           >
             <List size={15} />
           </button>
@@ -730,7 +1018,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('1. ', '', 'Numbered item')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Ordered list (1.)"
+            title="Ordered list (1.)" data-tip="Numbered List"
           >
             <ListOrdered size={15} />
           </button>
@@ -758,7 +1046,7 @@ export function App() {
               alignItems: 'center',
               justifyContent: 'center',
             }}
-            title="Insert Mermaid Diagram"
+            title="Insert Mermaid Diagram" data-tip="Mermaid Diagram"
           >
             <GitBranch size={15} />
           </button>
@@ -783,7 +1071,7 @@ export function App() {
               alignItems: 'center',
               justifyContent: 'center',
             }}
-            title="Insert SVG Architecture Diagram"
+            title="Insert SVG Architecture Diagram" data-tip="Editorial Native SVG"
           >
             <FileCode size={15} />
           </button>
@@ -808,7 +1096,7 @@ export function App() {
               alignItems: 'center',
               justifyContent: 'center',
             }}
-            title="Insert Draw.io Diagram"
+            title="Insert Draw.io Diagram" data-tip="Draw.io Diagram"
           >
             <Box size={15} />
           </button>
@@ -820,7 +1108,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('```typescript\n', '\n```\n', '// Code snippet')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Code Block"
+            title="Code Block" data-tip="Code Block"
           >
             <Code2 size={15} />
           </button>
@@ -828,7 +1116,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('$$\n', '\n$$\n', 'E = mc^2')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="KaTeX Math Formula ($$)"
+            title="KaTeX Math Formula ($)" data-tip="Math Formula"
           >
             <Sigma size={15} />
           </button>
@@ -842,7 +1130,7 @@ export function App() {
               )
             }
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Table"
+            title="Table" data-tip="Insert Table"
           >
             <TableIcon size={15} />
           </button>
@@ -850,7 +1138,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('> ', '', 'Quote text')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Blockquote (>)"
+            title="Blockquote (>)" data-tip="Blockquote"
           >
             <Quote size={15} />
           </button>
@@ -858,7 +1146,7 @@ export function App() {
             type="button"
             onClick={() => insertMarkdownSnippet('[', '](https://example.com)', 'Link text')}
             style={{ padding: '5px', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', borderRadius: '4px', display: 'flex', alignItems: 'center' }}
-            title="Link"
+            title="Link" data-tip="Insert Link"
           >
             <Link size={15} />
           </button>
@@ -924,7 +1212,7 @@ export function App() {
                 backgroundColor: viewMode === 'code' ? 'var(--accent)' : 'transparent',
                 color: viewMode === 'code' ? '#ffffff' : 'var(--text-muted)',
               }}
-              title="Markdown Code Mode"
+              title="Markdown Code Mode" data-tip="Code Mode"
             >
               <Code size={14} />
             </button>
@@ -1008,7 +1296,7 @@ export function App() {
               key={docRevision}
               content={content}
               onChange={handleContentChange}
-              onSave={handleSaveToLocal}
+              onSave={handleSaveDocument}
               isSaved={isSaved}
               contentWidth={contentWidth}
             />
@@ -1171,7 +1459,7 @@ export function App() {
               <DirectArticleEditor
                 content={content}
                 onChange={handleContentChange}
-                onSave={handleSaveToLocal}
+                onSave={handleSaveDocument}
                 isSaved={isSaved}
                 isSplitView={true}
                 contentWidth={100}
