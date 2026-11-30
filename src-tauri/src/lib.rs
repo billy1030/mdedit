@@ -13,8 +13,8 @@ fn extract_file_path(args: &[String], cwd: Option<&Path>) -> Option<String> {
         if clean.is_empty() || clean.starts_with("--") || clean.starts_with("-") {
             continue;
         }
-        // Skip argument 0 if it is the executable binary itself
-        if i == 0 && clean.to_lowercase().ends_with(".exe") {
+        // Skip argument 0 (the executable binary path itself on Windows/macOS/Linux)
+        if i == 0 {
             continue;
         }
 

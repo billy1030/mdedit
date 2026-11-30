@@ -1,10 +1,25 @@
+import { marked } from 'marked';
+import mermaid from 'mermaid';
+import { sanitizeMermaidCode } from './mermaidGuardrail';
+
+export interface PreRenderedMermaid {
+  lightSvg: string;
+  darkSvg?: string;
+}
+
+export interface PreRenderedHtmlExport {
+  renderedHtml?: string;
+  extractedDiagrams?: Array<{ kind: 'mermaid' | 'drawio' | 'svg'; source: string }>;
+  mermaids?: Record<string, PreRenderedMermaid>;
+}
+
 /**
  * Generates a standalone, beautiful, self-contained HTML document
  * with robust, deterministic SVG/Mermaid rendering architecture:
  *
  * Architecture principles:
  * 1. SVG renders directly in the DOM (isolated from Markdown parsing flaws).
- * 2. Standalone SVG diagrams render 100% offline without Mermaid or external CDNs.
+ * 2. Standalone SVG & pre-rendered Mermaid diagrams render 100% offline without external CDNs.
  * 3. Mermaid failure does not break the document or SVG diagrams (non-fatal, visible error card + source).
  * 4. Preserves SVG viewBox, aspect ratio, <defs>, <symbol>, <use>, gradients, and filters.
  * 5. Automatic safe ID namespacing for multiple SVGs to prevent ID collision.
@@ -13,8 +28,15 @@
  * 8. Comprehensive post-render SVG validation layer with diagnostic logging.
  * 9. Retains Dark/Light mode, Print/PDF, zoom/pan controls, and smart text wrapping.
  */
-export function generateStandaloneExportHtml(markdownContent: string, title: string = "Minibot Export"): string {
+export function generateStandaloneExportHtml(
+  markdownContent: string,
+  title: string = "Minibot Export",
+  preRendered?: PreRenderedHtmlExport
+): string {
   const encoded = encodeURIComponent(markdownContent);
+  const preRenderedScriptTag = preRendered
+    ? `\n<script type="application/json" id="prerendered-data">${JSON.stringify(preRendered).replace(/<\//g, '<\\/')}<\/script>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="zh-HK" class="light">
@@ -450,16 +472,28 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
 
 <div class="main">
   <div class="markdown-body" id="md-content" data-markdown="${encoded}"></div>
-</div>
+</div>${preRenderedScriptTag}
 
 <script>
 (function() {
   var isDark = false;
+  var prerenderedData = null;
+  try {
+    var preEl = document.getElementById('prerendered-data');
+    if (preEl && preEl.textContent) {
+      prerenderedData = JSON.parse(preEl.textContent);
+    }
+  } catch (e) {
+    console.warn('[Export] Failed to parse pre-rendered payload:', e);
+  }
+
   window.toggleTheme = function() {
     isDark = !isDark;
     document.documentElement.classList.toggle('dark', isDark);
     if (window.mermaid) {
       applyMermaidConfig();
+    }
+    if (window.mermaid || (prerenderedData && prerenderedData.mermaids)) {
       renderAllMermaids();
     }
   };
@@ -864,77 +898,82 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
     var raw = decodeURIComponent(el.getAttribute('data-markdown') || '');
     if (!raw) return;
 
-    var clean = raw;
-
-    // Clean outer markdown fence wrapper if message wrapped completely
-    var mdFence = String.fromCharCode(96, 96, 96);
-    if (clean.indexOf(mdFence + 'markdown') === 0 && clean.lastIndexOf(mdFence) === clean.length - 3) {
-      clean = clean.slice(11, -3).trim();
-    }
-
-    // Convert <think>...</think> blocks into sleek collapsible blocks
-    clean = clean.replace(new RegExp('<think>([\\\\s\\\\S]*?)<\\\\/think>', 'gi'), function(_, thought) {
-      return '\\n\\n<details class="think-block"><summary>💭 Thought Process</summary><div class="think-content">' + thought.trim() + '</div></details>\\n\\n';
-    });
-
     var extractedDiagrams = [];
+    var renderedHtml = '';
 
-    // Helper to test if a block is Draw.io XML
-    function isDrawioContent(text) {
-      if (!text) return false;
-      return text.indexOf('<mxfile') !== -1 || text.indexOf('<mxGraphModel') !== -1 ||
-        (text.indexOf('<diagram') !== -1 && /<diagram[^>]*>[A-Za-z0-9+/=]+<\/diagram>/.test(text));
-    }
+    if (prerenderedData && typeof prerenderedData.renderedHtml === 'string' && Array.isArray(prerenderedData.extractedDiagrams)) {
+      renderedHtml = prerenderedData.renderedHtml;
+      extractedDiagrams = prerenderedData.extractedDiagrams;
+    } else {
+      var clean = raw;
 
-    // 1. Isolate code-fenced blocks (mermaid, drawio, draw.io, svg, xml, html)
-    var fence = String.fromCharCode(96) + '{3,}';
-    var fencedPattern = new RegExp(fence + '(mermaid|drawio|draw\\.io|svg|xml|html)?\\\\s*\\\\n([\\\\s\\\\S]*?)\\\\n\\\\s*' + fence, 'gi');
-    clean = clean.replace(fencedPattern, function(match, lang, content) {
-      var l = (lang || '').toLowerCase();
-      var c = content.trim();
-      if (l === 'mermaid') {
-        var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
-        extractedDiagrams.push({ kind: 'mermaid', source: c });
-        return '\\n\\n' + token + '\\n\\n';
+      // Clean outer markdown fence wrapper if message wrapped completely
+      var mdFence = String.fromCharCode(96, 96, 96);
+      if (clean.indexOf(mdFence + 'markdown') === 0 && clean.lastIndexOf(mdFence) === clean.length - 3) {
+        clean = clean.slice(11, -3).trim();
       }
-      if (l === 'drawio' || l === 'draw.io' || isDrawioContent(c)) {
-        var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
-        extractedDiagrams.push({ kind: 'drawio', source: c });
-        return '\\n\\n' + token + '\\n\\n';
+
+      // Convert <think>...</think> blocks into sleek collapsible blocks
+      clean = clean.replace(new RegExp('<think>([\\\\s\\\\S]*?)<\\\\/think>', 'gi'), function(_, thought) {
+        return '\\n\\n<details class="think-block"><summary>💭 Thought Process</summary><div class="think-content">' + thought.trim() + '</div></details>\\n\\n';
+      });
+
+      // Helper to test if a block is Draw.io XML
+      function isDrawioContent(text) {
+        if (!text) return false;
+        return text.indexOf('<mxfile') !== -1 || text.indexOf('<mxGraphModel') !== -1 ||
+          (text.indexOf('<diagram') !== -1 && new RegExp('<diagram[^>]*>[A-Za-z0-9+/=]+<\\\\/diagram>').test(text));
       }
-      if (l === 'svg' || l === 'xml' || l === 'html' || !l) {
-        if (c.indexOf('<svg') !== -1 && c.indexOf('</svg>') !== -1) {
+
+      // 1. Isolate code-fenced blocks (mermaid, drawio, draw.io, svg, xml, html)
+      var fence = String.fromCharCode(96) + '{3,}';
+      var fencedPattern = new RegExp(fence + '(mermaid|drawio|draw\\\\.io|svg|xml|html)?\\\\s*\\\\n([\\\\s\\\\S]*?)\\\\n\\\\s*' + fence, 'gi');
+      clean = clean.replace(fencedPattern, function(match, lang, content) {
+        var l = (lang || '').toLowerCase();
+        var c = content.trim();
+        if (l === 'mermaid') {
           var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
-          extractedDiagrams.push({ kind: 'svg', source: c });
+          extractedDiagrams.push({ kind: 'mermaid', source: c });
           return '\\n\\n' + token + '\\n\\n';
         }
+        if (l === 'drawio' || l === 'draw.io' || isDrawioContent(c)) {
+          var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
+          extractedDiagrams.push({ kind: 'drawio', source: c });
+          return '\\n\\n' + token + '\\n\\n';
+        }
+        if (l === 'svg' || l === 'xml' || l === 'html' || !l) {
+          if (c.indexOf('<svg') !== -1 && c.indexOf('</svg>') !== -1) {
+            var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
+            extractedDiagrams.push({ kind: 'svg', source: c });
+            return '\\n\\n' + token + '\\n\\n';
+          }
+        }
+        return match;
+      });
+
+      // 2. Isolate raw standalone <mxfile>...</mxfile> blocks
+      var rawDrawioPattern = new RegExp('(<mxfile[\\\\s\\\\S]*?<\\\\/mxfile>)', 'gi');
+      clean = clean.replace(rawDrawioPattern, function(match) {
+        var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
+        extractedDiagrams.push({ kind: 'drawio', source: match.trim() });
+        return '\\n\\n' + token + '\\n\\n';
+      });
+
+      // 3. Isolate raw <svg>...</svg> blocks
+      var rawSvgPattern = new RegExp('(<svg[\\\\s\\\\S]*?<\\\\/svg>)', 'gi');
+      clean = clean.replace(rawSvgPattern, function(match) {
+        var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
+        extractedDiagrams.push({ kind: 'svg', source: match.trim() });
+        return '\\n\\n' + token + '\\n\\n';
+      });
+
+      // Render ordinary Markdown
+      if (window.marked && typeof marked.parse === 'function') {
+        renderedHtml = marked.parse(clean);
+      } else {
+        // Local fallback if marked CDN fails
+        renderedHtml = '<pre style="white-space:pre-wrap;">' + escapeHtml(clean) + '</pre>';
       }
-      return match;
-    });
-
-    // 2. Isolate raw standalone <mxfile>...</mxfile> blocks
-    var rawDrawioPattern = new RegExp('(<mxfile[\\\\s\\\\S]*?<\\\\/mxfile>)', 'gi');
-    clean = clean.replace(rawDrawioPattern, function(match) {
-      var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
-      extractedDiagrams.push({ kind: 'drawio', source: match.trim() });
-      return '\\n\\n' + token + '\\n\\n';
-    });
-
-    // 3. Isolate raw <svg>...</svg> blocks
-    var rawSvgPattern = new RegExp('(<svg[\\\\s\\\\S]*?<\\\\/svg>)', 'gi');
-    clean = clean.replace(rawSvgPattern, function(match) {
-      var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
-      extractedDiagrams.push({ kind: 'svg', source: match.trim() });
-      return '\\n\\n' + token + '\\n\\n';
-    });
-
-    // Render ordinary Markdown
-    var renderedHtml = '';
-    if (window.marked && typeof marked.parse === 'function') {
-      renderedHtml = marked.parse(clean);
-    } else {
-      // Local fallback if marked CDN fails
-      renderedHtml = '<pre style="white-space:pre-wrap;">' + escapeHtml(clean) + '</pre>';
     }
 
     var tempContainer = document.createElement('div');
@@ -1085,22 +1124,42 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
     });
   }
 
+  function mountMermaidSvg(wrapper, viewport, svgStr, code, idx) {
+    var isDarkNow = document.documentElement.classList.contains('dark');
+    var targetClusterBkg = isDarkNow ? '#0f172a' : '#f8fafc';
+    svgStr = svgStr
+      .replace(/#ffffde/gi, targetClusterBkg)
+      .replace(/#ffffcc/gi, targetClusterBkg)
+      .replace(/#ffffdf/gi, targetClusterBkg)
+      .replace(/#fffbe8/gi, targetClusterBkg)
+      .replace(/#fefae0/gi, targetClusterBkg)
+      .replace(/#ffffe0/gi, targetClusterBkg);
+
+    viewport.innerHTML = svgStr;
+    var svgEl = viewport.querySelector('svg');
+    if (svgEl) {
+      namespaceSVG(svgEl, 'mermaid_' + (idx + 1));
+
+      // Check tall chart
+      var vbMatch = svgStr.match(/viewBox=["\\']([0-9.-]+)\\s+([0-9.-]+)\\s+([0-9.-]+)\\s+([0-9.-]+)["\\']/i);
+      if (vbMatch) {
+        var vbW = parseFloat(vbMatch[3]);
+        var vbH = parseFloat(vbMatch[4]);
+        if (vbW > 0 && vbH > 0 && (vbH / vbW > 1.33)) {
+          svgEl.classList.add('tall-diagram');
+        }
+      }
+
+      validateRenderedSVG(svgEl, 'Mermaid Diagram #' + (idx + 1));
+      setupDiagramControls(wrapper, viewport, svgEl, code);
+    }
+  }
+
   async function renderAllMermaids() {
     var ids = Object.keys(rawMermaidMap);
     if (ids.length === 0) return;
 
-    if (!window.mermaid) {
-      ids.forEach(function(id) {
-        var wrapper = document.getElementById(id);
-        if (!wrapper) return;
-        var code = rawMermaidMap[id];
-        var vp = wrapper.querySelector('.diagram-viewport');
-        if (vp) {
-          vp.innerHTML = '<div class="diagram-error"><strong>Mermaid library not loaded (offline mode)</strong><pre>' + escapeHtml(code) + '</pre></div>';
-        }
-      });
-      return;
-    }
+    var isDarkNow = document.documentElement.classList.contains('dark');
 
     for (var i = 0; i < ids.length; i++) {
       var id = ids[i];
@@ -1111,41 +1170,26 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
       var viewport = wrapper.querySelector('.diagram-viewport');
       if (!viewport) continue;
 
+      // 1. Prefer pre-rendered inline SVG (100% offline, instant, matches MDEdit preview)
+      var preEntry = prerenderedData && prerenderedData.mermaids && prerenderedData.mermaids[code];
+      if (preEntry && (preEntry.lightSvg || preEntry.darkSvg)) {
+        var preSvg = isDarkNow ? (preEntry.darkSvg || preEntry.lightSvg) : (preEntry.lightSvg || preEntry.darkSvg);
+        mountMermaidSvg(wrapper, viewport, preSvg, code, i);
+        continue;
+      }
+
+      // 2. Fallback to runtime Mermaid CDN if available
+      if (!window.mermaid) {
+        viewport.innerHTML = '<div class="diagram-error"><strong>Mermaid library not loaded (offline mode)</strong><pre>' + escapeHtml(code) + '</pre></div>';
+        continue;
+      }
+
       var sanitized = sanitizeMermaid(code);
       var renderId = 'm_' + i + '_' + Math.random().toString(36).substring(2, 8);
 
       try {
         var res = await mermaid.render(renderId, sanitized);
-        var svgStr = res.svg || '';
-
-        var isDarkNow = document.documentElement.classList.contains('dark');
-        var targetClusterBkg = isDarkNow ? '#0f172a' : '#f8fafc';
-        svgStr = svgStr
-          .replace(/#ffffde/gi, targetClusterBkg)
-          .replace(/#ffffcc/gi, targetClusterBkg)
-          .replace(/#ffffdf/gi, targetClusterBkg)
-          .replace(/#fffbe8/gi, targetClusterBkg)
-          .replace(/#fefae0/gi, targetClusterBkg)
-          .replace(/#ffffe0/gi, targetClusterBkg);
-
-        viewport.innerHTML = svgStr;
-        var svgEl = viewport.querySelector('svg');
-        if (svgEl) {
-          namespaceSVG(svgEl, 'mermaid_' + (i + 1));
-
-          // Check tall chart
-          var vbMatch = svgStr.match(/viewBox=["\\']([0-9.-]+)\\s+([0-9.-]+)\\s+([0-9.-]+)\\s+([0-9.-]+)["\\']/i);
-          if (vbMatch) {
-            var vbW = parseFloat(vbMatch[3]);
-            var vbH = parseFloat(vbMatch[4]);
-            if (vbW > 0 && vbH > 0 && (vbH / vbW > 1.33)) {
-              svgEl.classList.add('tall-diagram');
-            }
-          }
-
-          validateRenderedSVG(svgEl, 'Mermaid Diagram #' + (i + 1));
-          setupDiagramControls(wrapper, viewport, svgEl, code);
-        }
+        mountMermaidSvg(wrapper, viewport, res.svg || '', code, i);
       } catch (err) {
         console.error('[Mermaid Render Failed]', err);
         viewport.innerHTML = '<div class="diagram-error">'
@@ -1166,6 +1210,214 @@ export function generateStandaloneExportHtml(markdownContent: string, title: str
 <\/script>
 </body>
 </html>`;
+}
+
+/**
+ * Helper: Extract diagram blocks from markdown using the same rules as the standalone HTML runtime
+ */
+function extractDiagramsForHtmlExport(markdownContent: string): {
+  clean: string;
+  extractedDiagrams: Array<{ kind: 'mermaid' | 'drawio' | 'svg'; source: string }>;
+} {
+  let clean = markdownContent;
+
+  if (clean.startsWith('```markdown') && clean.endsWith('```')) {
+    clean = clean.slice(11, -3).trim();
+  }
+
+  clean = clean.replace(/<think>([\s\S]*?)<\/think>/gi, (_m, thought: string) => {
+    return `\n\n<details class="think-block"><summary>💭 Thought Process</summary><div class="think-content">${thought.trim()}</div></details>\n\n`;
+  });
+
+  const extractedDiagrams: Array<{ kind: 'mermaid' | 'drawio' | 'svg'; source: string }> = [];
+
+  const isDrawioContent = (text: string) => {
+    if (!text) return false;
+    return (
+      text.includes('<mxfile') ||
+      text.includes('<mxGraphModel') ||
+      (text.includes('<diagram') && /<diagram[^>]*>[A-Za-z0-9+/=]+<\/diagram>/.test(text))
+    );
+  };
+
+  clean = clean.replace(/`{3,}(mermaid|drawio|draw\.io|svg|xml|html)?\s*\n([\s\S]*?)\n\s*`{3,}/gi, (match, lang, content) => {
+    const l = (lang || '').toLowerCase();
+    const c = content.trim();
+    if (l === 'mermaid') {
+      const token = `DIAGRAMPLACEHOLDER${extractedDiagrams.length}ENDTOKEN`;
+      extractedDiagrams.push({ kind: 'mermaid', source: c });
+      return `\n\n${token}\n\n`;
+    }
+    if (l === 'drawio' || l === 'draw.io' || isDrawioContent(c)) {
+      const token = `DIAGRAMPLACEHOLDER${extractedDiagrams.length}ENDTOKEN`;
+      extractedDiagrams.push({ kind: 'drawio', source: c });
+      return `\n\n${token}\n\n`;
+    }
+    if (l === 'svg' || l === 'xml' || l === 'html' || !l) {
+      if (c.includes('<svg') && c.includes('</svg>')) {
+        const token = `DIAGRAMPLACEHOLDER${extractedDiagrams.length}ENDTOKEN`;
+        extractedDiagrams.push({ kind: 'svg', source: c });
+        return `\n\n${token}\n\n`;
+      }
+    }
+    return match;
+  });
+
+  clean = clean.replace(/(<mxfile[\s\S]*?<\/mxfile>)/gi, (match) => {
+    const token = `DIAGRAMPLACEHOLDER${extractedDiagrams.length}ENDTOKEN`;
+    extractedDiagrams.push({ kind: 'drawio', source: match.trim() });
+    return `\n\n${token}\n\n`;
+  });
+
+  clean = clean.replace(/(<svg[\s\S]*?<\/svg>)/gi, (match) => {
+    const token = `DIAGRAMPLACEHOLDER${extractedDiagrams.length}ENDTOKEN`;
+    extractedDiagrams.push({ kind: 'svg', source: match.trim() });
+    return `\n\n${token}\n\n`;
+  });
+
+  return { clean, extractedDiagrams };
+}
+
+/**
+ * Helper: Pre-render a Mermaid diagram to SVG string in Light or Dark theme
+ */
+async function preRenderMermaidSvg(code: string, isDark: boolean, idx: number): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  const renderId = `html_exp_${isDark ? 'dark' : 'light'}_${idx}_${Date.now()}`;
+  try {
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'loose',
+      suppressErrorRendering: true,
+      theme: 'base',
+      themeVariables: isDark
+        ? {
+            darkMode: true,
+            background: '#020617',
+            mainBkg: '#0f172a',
+            primaryColor: '#1e1b4b',
+            primaryTextColor: '#f8fafc',
+            primaryBorderColor: '#38bdf8',
+            secondaryColor: '#172554',
+            secondaryTextColor: '#f1f5f9',
+            secondaryBorderColor: '#60a5fa',
+            tertiaryColor: '#1e1b4b',
+            tertiaryTextColor: '#f1f5f9',
+            tertiaryBorderColor: '#93c5fd',
+            lineColor: '#38bdf8',
+            textColor: '#f8fafc',
+            clusterBkg: '#0f172a',
+            clusterBorder: '#38bdf8',
+            nodeBorder: '#38bdf8',
+            defaultLinkColor: '#38bdf8',
+            titleColor: '#7dd3fc',
+            edgeLabelBackground: '#1e293b',
+            nodeTextColor: '#f8fafc',
+            fontFamily: '"Roboto", "Noto Sans TC", system-ui, sans-serif',
+          }
+        : {
+            darkMode: false,
+            background: '#ffffff',
+            mainBkg: '#f8fafc',
+            primaryColor: '#f0f9ff',
+            primaryTextColor: '#0f172a',
+            primaryBorderColor: '#38bdf8',
+            secondaryColor: '#f8fafc',
+            secondaryTextColor: '#1e293b',
+            secondaryBorderColor: '#cbd5e1',
+            tertiaryColor: '#f1f5f9',
+            tertiaryTextColor: '#1e293b',
+            tertiaryBorderColor: '#94a3b8',
+            lineColor: '#2563eb',
+            textColor: '#0f172a',
+            clusterBkg: '#f8fafc',
+            clusterBorder: '#93c5fd',
+            nodeBorder: '#0284c7',
+            defaultLinkColor: '#2563eb',
+            titleColor: '#0369a1',
+            edgeLabelBackground: '#ffffff',
+            nodeTextColor: '#0f172a',
+            fontFamily: '"Roboto", "Noto Sans TC", system-ui, sans-serif',
+          },
+      fontSize: 13.5,
+      flowchart: {
+        useMaxWidth: true,
+        htmlLabels: true,
+        curve: 'basis',
+        nodeSpacing: 45,
+        rankSpacing: 48,
+        padding: 12,
+        wrappingWidth: 240,
+      },
+      sequence: {
+        diagramMarginX: 50,
+        diagramMarginY: 30,
+        actorFontSize: 14,
+        messageFontSize: 13.5,
+        noteFontSize: 13,
+        width: 180,
+        height: 50,
+      },
+    });
+
+    const sanitized = sanitizeMermaidCode(code.trim());
+    let svgStr = '';
+    try {
+      const res = await mermaid.render(renderId, sanitized);
+      svgStr = res.svg || '';
+    } catch {
+      const fallbackCode = sanitizeMermaidCode(sanitized)
+        .replace(/([A-Za-z0-9_]+)\[([^\]"]+)\]/g, '$1["$2"]')
+        .replace(/([A-Za-z0-9_]+)\{([^}"]+)\}/g, '$1{"$2"}');
+      const retryId = `${renderId}_retry`;
+      const res = await mermaid.render(retryId, fallbackCode);
+      svgStr = res.svg || '';
+      document.getElementById(`d${retryId}`)?.remove();
+    }
+
+    document.getElementById(`d${renderId}`)?.remove();
+    return svgStr || null;
+  } catch (err) {
+    console.warn('[HTML Export] Failed to pre-render Mermaid diagram:', err);
+    document.getElementById(`d${renderId}`)?.remove();
+    return null;
+  }
+}
+
+/**
+ * Async Standalone HTML Generator:
+ * Pre-renders Markdown (via bundled marked) and Mermaid diagrams (via bundled mermaid,
+ * both Light and Dark themes) so the exported HTML file works 100% offline without CDN dependencies.
+ */
+export async function generateStandaloneExportHtmlAsync(
+  markdownContent: string,
+  title: string = "Minibot Export"
+): Promise<string> {
+  const { clean, extractedDiagrams } = extractDiagramsForHtmlExport(markdownContent);
+  const renderedHtml = await marked.parse(clean);
+
+  const mermaids: Record<string, PreRenderedMermaid> = {};
+  const uniqueMermaidSources = Array.from(
+    new Set(extractedDiagrams.filter((d) => d.kind === 'mermaid').map((d) => d.source))
+  );
+
+  for (let i = 0; i < uniqueMermaidSources.length; i++) {
+    const src = uniqueMermaidSources[i];
+    const lightSvg = await preRenderMermaidSvg(src, false, i);
+    const darkSvg = await preRenderMermaidSvg(src, true, i);
+    if (lightSvg || darkSvg) {
+      mermaids[src] = {
+        lightSvg: lightSvg || darkSvg || '',
+        darkSvg: darkSvg || lightSvg || '',
+      };
+    }
+  }
+
+  return generateStandaloneExportHtml(markdownContent, title, {
+    renderedHtml,
+    extractedDiagrams,
+    mermaids,
+  });
 }
 
 function escapeHtml(str: string): string {

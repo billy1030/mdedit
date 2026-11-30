@@ -32,7 +32,7 @@ import { DirectArticleEditor } from './components/DirectArticleEditor';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { FileSidebar, DirectoryFileItem } from './components/FileSidebar';
 import { DEFAULT_MARKDOWN } from './constants/defaultMarkdown';
-import { generateStandaloneExportHtml } from './utils/htmlExport';
+import { generateStandaloneExportHtmlAsync } from './utils/htmlExport';
 import { exportToWord } from './utils/wordExport';
 
 type ThemeMode = 'dark' | 'light' | 'warm';
@@ -257,7 +257,7 @@ export function App() {
       ? activeFilePath.split(/[\\/]/).pop()?.replace(/\.[^/.]+$/, '') || 'document'
       : 'document';
     const filename = `${baseName}-export.html`;
-    const html = generateStandaloneExportHtml(content, `${baseName} - MDEdit Export`);
+    const html = await generateStandaloneExportHtmlAsync(content, `${baseName} - MDEdit Export`);
 
     // 1. Tauri Desktop: native Save As dialog
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {

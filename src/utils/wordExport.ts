@@ -33,11 +33,25 @@ function decodeHtmlEntities(str: string): string {
 }
 
 /**
+ * Utility: Encode UTF-8 string to base64 safely (supports CJK / Unicode)
+ */
+function utf8ToBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/**
  * Utility: Convert SVG string to PNG Uint8Array using browser Canvas
  */
 export async function svgToPngData(
   svgString: string,
-  maxWidth = 600
+  maxWidth = 580,
+  maxHeight = 760
 ): Promise<{ data: Uint8Array; width: number; height: number } | null> {
   if (typeof window === 'undefined') return null;
   try {
@@ -46,40 +60,74 @@ export async function svgToPngData(
     const svgEl = doc.querySelector('svg');
     if (!svgEl) return null;
 
-    let width = parseFloat(svgEl.getAttribute('width') || '0');
-    let height = parseFloat(svgEl.getAttribute('height') || '0');
+    let width = 0;
+    let height = 0;
 
+    // 1. Prefer viewBox dimensions (Mermaid often sets width="100%")
+    const viewBox = svgEl.getAttribute('viewBox');
+    if (viewBox) {
+      const parts = viewBox.trim().split(/[\s,]+/).map(parseFloat);
+      if (parts.length >= 4 && parts[2] > 0 && parts[3] > 0) {
+        width = parts[2];
+        height = parts[3];
+      }
+    }
+
+    // 2. Fallback to explicit non-percentage width/height attributes
     if (!width || !height) {
-      const viewBox = svgEl.getAttribute('viewBox');
-      if (viewBox) {
-        const parts = viewBox.trim().split(/[\s,]+/).map(parseFloat);
-        if (parts.length >= 4 && parts[2] > 0 && parts[3] > 0) {
-          width = parts[2];
-          height = parts[3];
-        }
+      const rawW = (svgEl.getAttribute('width') || '').trim();
+      const rawH = (svgEl.getAttribute('height') || '').trim();
+      if (rawW && !rawW.endsWith('%')) {
+        const parsedW = parseFloat(rawW);
+        if (parsedW > 0 && !isNaN(parsedW)) width = parsedW;
+      }
+      if (rawH && !rawH.endsWith('%')) {
+        const parsedH = parseFloat(rawH);
+        if (parsedH > 0 && !isNaN(parsedH)) height = parsedH;
       }
     }
 
     if (!width || isNaN(width)) width = 600;
     if (!height || isNaN(height)) height = 400;
 
+    // Ensure viewBox is present so scaling preserves full content
+    if (!svgEl.getAttribute('viewBox')) {
+      svgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    }
+
+    // Fit proportionally within maxWidth x maxHeight for Word page
     let renderWidth = width;
     let renderHeight = height;
     if (renderWidth > maxWidth) {
       const ratio = maxWidth / renderWidth;
-      renderWidth = maxWidth;
+      renderWidth = Math.round(renderWidth * ratio);
+      renderHeight = Math.round(renderHeight * ratio);
+    }
+    if (renderHeight > maxHeight) {
+      const ratio = maxHeight / renderHeight;
+      renderWidth = Math.round(renderWidth * ratio);
       renderHeight = Math.round(renderHeight * ratio);
     }
 
+    renderWidth = Math.max(1, Math.round(renderWidth));
+    renderHeight = Math.max(1, Math.round(renderHeight));
+
+    // Set explicit pixel dimensions and strip responsive inline styles
     svgEl.setAttribute('width', String(renderWidth));
     svgEl.setAttribute('height', String(renderHeight));
+    svgEl.style.maxWidth = 'none';
+    svgEl.style.width = `${renderWidth}px`;
+    svgEl.style.height = `${renderHeight}px`;
     if (!svgEl.getAttribute('xmlns')) {
       svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     }
+    if (!svgEl.getAttribute('xmlns:xlink')) {
+      svgEl.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+    }
 
     const cleanSvgString = new XMLSerializer().serializeToString(svgEl);
-    const svgBlob = new Blob([cleanSvgString], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
+    // Use data: URL (base64) to avoid blob/origin canvas tainting in WebView2/Chromium
+    const dataUrl = `data:image/svg+xml;base64,${utf8ToBase64(cleanSvgString)}`;
 
     return await new Promise((resolve) => {
       const img = new Image();
@@ -91,14 +139,12 @@ export async function svgToPngData(
           canvas.height = renderHeight * dpr;
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            URL.revokeObjectURL(url);
             resolve(null);
             return;
           }
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          URL.revokeObjectURL(url);
 
           canvas.toBlob((blob) => {
             if (!blob) {
@@ -113,16 +159,15 @@ export async function svgToPngData(
               });
             }).catch(() => resolve(null));
           }, 'image/png');
-        } catch {
-          URL.revokeObjectURL(url);
+        } catch (err) {
+          console.warn('Canvas export failed for SVG in docx exporter:', err);
           resolve(null);
         }
       };
       img.onerror = () => {
-        URL.revokeObjectURL(url);
         resolve(null);
       };
-      img.src = url;
+      img.src = dataUrl;
     });
   } catch (err) {
     console.warn('SVG conversion failed in docx exporter:', err);
@@ -132,26 +177,91 @@ export async function svgToPngData(
 
 /**
  * Utility: Render Mermaid code to PNG image
+ * Uses htmlLabels: false so Mermaid outputs pure SVG <text> (no <foreignObject>),
+ * preventing canvas tainting (SecurityError) when rasterizing to PNG in Chromium/WebView2.
  */
-let mermaidInit = false;
 async function renderMermaidToPng(code: string, id: number): Promise<{ data: Uint8Array; width: number; height: number } | null> {
   if (typeof window === 'undefined') return null;
+  const containerId = `docx-mermaid-${id}-${Date.now()}`;
   try {
-    if (!mermaidInit) {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: 'default',
-        securityLevel: 'loose',
-        fontFamily: 'Segoe UI, system-ui, sans-serif',
-      });
-      mermaidInit = true;
+    mermaid.initialize({
+      startOnLoad: false,
+      suppressErrorRendering: true,
+      theme: 'base',
+      securityLevel: 'loose',
+      htmlLabels: false,
+      fontFamily: '"Microsoft YaHei", "Noto Sans TC", "Segoe UI", system-ui, sans-serif',
+      fontSize: 13.5,
+      themeVariables: {
+        darkMode: false,
+        background: '#ffffff',
+        mainBkg: '#f8fafc',
+        primaryColor: '#f0f9ff',
+        primaryTextColor: '#0f172a',
+        primaryBorderColor: '#0284c7',
+        secondaryColor: '#f8fafc',
+        secondaryTextColor: '#1e293b',
+        secondaryBorderColor: '#cbd5e1',
+        tertiaryColor: '#f1f5f9',
+        tertiaryTextColor: '#1e293b',
+        tertiaryBorderColor: '#94a3b8',
+        lineColor: '#2563eb',
+        textColor: '#0f172a',
+        clusterBkg: '#f8fafc',
+        clusterBorder: '#93c5fd',
+        nodeBorder: '#0284c7',
+        defaultLinkColor: '#2563eb',
+        titleColor: '#0369a1',
+        edgeLabelBackground: '#ffffff',
+        nodeTextColor: '#0f172a',
+        fontFamily: '"Microsoft YaHei", "Noto Sans TC", "Segoe UI", system-ui, sans-serif',
+      },
+      flowchart: {
+        useMaxWidth: false,
+        htmlLabels: false,
+        curve: 'basis',
+        nodeSpacing: 45,
+        rankSpacing: 48,
+        padding: 14,
+      },
+      sequence: {
+        diagramMarginX: 50,
+        diagramMarginY: 30,
+        actorFontSize: 14,
+        messageFontSize: 13.5,
+        noteFontSize: 13,
+      },
+    });
+
+    const cleanCode = sanitizeMermaidCode(code.trim());
+    let renderedSvg = '';
+    try {
+      const { svg } = await mermaid.render(containerId, cleanCode);
+      renderedSvg = svg;
+    } catch {
+      const fallbackCode = sanitizeMermaidCode(cleanCode)
+        .replace(/([A-Za-z0-9_]+)\[([^\]"]+)\]/g, '$1["$2"]')
+        .replace(/([A-Za-z0-9_]+)\{([^}"]+)\}/g, '$1{"$2"}');
+      const retryId = `${containerId}-retry`;
+      const { svg } = await mermaid.render(retryId, fallbackCode);
+      renderedSvg = svg;
+      document.getElementById(`d${retryId}`)?.remove();
     }
-    const cleanCode = sanitizeMermaidCode(code);
-    const containerId = `docx-mermaid-${id}-${Date.now()}`;
-    const { svg } = await mermaid.render(containerId, cleanCode);
-    return await svgToPngData(svg);
+
+    document.getElementById(`d${containerId}`)?.remove();
+
+    renderedSvg = renderedSvg
+      .replace(/#ffffde/gi, '#f8fafc')
+      .replace(/#ffffcc/gi, '#f8fafc')
+      .replace(/#ffffdf/gi, '#f8fafc')
+      .replace(/#fffbe8/gi, '#f8fafc')
+      .replace(/#fefae0/gi, '#f8fafc')
+      .replace(/#ffffe0/gi, '#f8fafc');
+
+    return await svgToPngData(renderedSvg);
   } catch (err) {
     console.warn('Mermaid render for docx failed:', err);
+    document.getElementById(`d${containerId}`)?.remove();
     return null;
   }
 }
