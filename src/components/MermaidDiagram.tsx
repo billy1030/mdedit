@@ -355,23 +355,75 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
 
   const [renderError, setRenderError] = useState<string | null>(null);
 
-  // Normalize Mermaid SVG after rendering (prevent responsive sizing from restricting 500% zoom)
+  // Auto-scale Mermaid SVG to fit the display area width (and re-fit on resize / split drag)
   useEffect(() => {
-    if (!svgContent || !containerRef.current) return;
+    if (!svgContent || !containerRef.current || !viewportRef.current) return;
 
-    const timer = window.setTimeout(() => {
+    const applyResponsiveFit = () => {
+      const viewport = viewportRef.current;
       const svg = containerRef.current?.querySelector('svg') as SVGSVGElement | null;
-      if (!svg) return;
+      if (!viewport || !svg) return;
 
-      svg.style.maxWidth = 'none';
-      svg.style.width = 'auto';
-      svg.style.height = 'auto';
+      let vbW = 0;
+      let vbH = 0;
+      const viewBox = svg.getAttribute('viewBox');
+      if (viewBox) {
+        const parts = viewBox.trim().split(/[\s,]+/).map(parseFloat);
+        if (parts.length >= 4 && parts[2] > 0 && parts[3] > 0) {
+          vbW = parts[2];
+          vbH = parts[3];
+        }
+      }
+      if (!vbW || !vbH) {
+        try {
+          const bbox = svg.getBBox();
+          if (bbox.width > 0 && bbox.height > 0) {
+            vbW = bbox.width;
+            vbH = bbox.height;
+            svg.setAttribute('viewBox', `${bbox.x} ${bbox.y} ${bbox.width} ${bbox.height}`);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const availableWidth = Math.max(200, viewport.clientWidth - 24);
+
+      if (vbW > 0 && vbH > 0) {
+        let targetW = availableWidth;
+        let targetH = targetW * (vbH / vbW);
+
+        // Keep tall/vertical diagrams from growing excessively tall on wide screens
+        const maxAutoHeight = vbH > vbW ? Math.max(vbH, 620) : Math.max(vbH * 1.25, 820);
+        if (targetH > maxAutoHeight) {
+          targetH = maxAutoHeight;
+          targetW = targetH * (vbW / vbH);
+        }
+
+        svg.style.maxWidth = 'none';
+        svg.style.width = `${Math.round(targetW)}px`;
+        svg.style.height = `${Math.round(targetH)}px`;
+      } else {
+        svg.style.maxWidth = '100%';
+        svg.style.width = '100%';
+        svg.style.height = 'auto';
+      }
+
       svg.style.display = 'block';
       svg.style.flexShrink = '0';
-    }, 0);
+    };
 
-    return () => window.clearTimeout(timer);
-  }, [svgContent]);
+    const timer = window.setTimeout(applyResponsiveFit, 0);
+    const observer = new ResizeObserver(() => {
+      applyResponsiveFit();
+    });
+    observer.observe(viewportRef.current);
+
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [svgContent, expandLevel]);
 
   // ä¾ç•¶å‰æ”¾å¤§å€çŽ‡ (scale) è‡ªå‹•åµæ¸¬åœ–è¡¨å…§å®¹çœŸå¯¦ç¾æœ‰é«˜åº¦ï¼Œè¨ˆç®—æ¶ˆé™¤ä¸Šä¸‹ç•™ç™½å¾Œçš„ç·Šæ¹Šé«˜åº¦
   const calculateTightHeight = (scale: number): number | null => {
