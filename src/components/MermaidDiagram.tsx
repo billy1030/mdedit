@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import mermaid from 'mermaid';
 import {
   Network,
@@ -259,6 +260,8 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
   const modalViewportRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const colorMenuRef = useRef<HTMLDivElement>(null);
+  const colorPopoverRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
 
   const [svgContent, setSvgContent] = useState<string>('');
   const [isCodeCopied, setIsCodeCopied] = useState<boolean>(false);
@@ -288,17 +291,41 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
     return 'classic';
   });
 
-  // é»žæ“Šé ¸å–®å¤–éƒ¨è‡ªå‹•é—œé–‰è‰²å½©ä¸»é¡Œé ¸å–®
+  // Close style popover on outside click, Escape, or scroll/resize
   useEffect(() => {
+    if (!showColorMenu) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (colorMenuRef.current && !colorMenuRef.current.contains(e.target as Node)) {
-        setShowColorMenu(false);
+      const target = e.target as Node;
+      if (
+        colorMenuRef.current?.contains(target) ||
+        colorPopoverRef.current?.contains(target)
+      ) {
+        return;
       }
+      setShowColorMenu(false);
     };
-    if (showColorMenu) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowColorMenu(false);
+    };
+    const updatePos = () => {
+      if (!colorMenuRef.current) return;
+      const rect = colorMenuRef.current.getBoundingClientRect();
+      const menuWidth = 224;
+      const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+      const top = Math.min(rect.bottom + 6, window.innerHeight - 360);
+      setMenuPos({ top: Math.max(8, top), left });
+    };
+    updatePos();
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
   }, [showColorMenu]);
 
   // å¤–æ¡†å¯¬åº¦ä¸‰ç´šç‹€æ…‹ï¼š0 (é è¨­), 1 (4:3 å±•é–‹), 2 (æ”¾åˆ°æœ€å¤§ 80vw å…¨å±è¦–é‡Ž)
@@ -840,23 +867,23 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
                 />
                 <span>{THEME_PRESETS.find(p => p.id === selectedTheme)?.label || 'Theme'}</span>
               </button>
-              {showColorMenu && (
+              {showColorMenu && menuPos && createPortal(
                 <div
+                  ref={colorPopoverRef}
                   style={{
-                    position: 'absolute',
-                    top: '100%',
-                    right: 0,
-                    marginTop: 4,
-                    zIndex: 100,
+                    position: 'fixed',
+                    top: menuPos.top,
+                    left: menuPos.left,
+                    zIndex: 99999,
                     background: 'var(--bg-secondary, #ffffff)',
                     border: '1px solid var(--border-color, #e2e8f0)',
                     borderRadius: 10,
                     padding: 8,
-                    boxShadow: '0 8px 24px rgba(0,0,0,0.16)',
+                    boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 6,
-                    minWidth: 210
+                    width: 224
                   }}
                 >
                   <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted, #64748b)', padding: '2px 6px' }}>
@@ -965,7 +992,8 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
                       </button>
                     ))}
                   </div>
-                </div>
+                </div>,
+                document.body
               )}
             </div>
 
