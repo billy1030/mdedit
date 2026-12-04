@@ -27,12 +27,13 @@ import {
   FilePlus,
   FileUp,
   Loader2,
+  Printer,
 } from 'lucide-react';
 import { DirectArticleEditor } from './components/DirectArticleEditor';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { FileSidebar, DirectoryFileItem } from './components/FileSidebar';
 import { DEFAULT_MARKDOWN } from './constants/defaultMarkdown';
-import { generateStandaloneExportHtmlAsync } from './utils/htmlExport';
+import { generateStandaloneExportHtmlAsync, renderPrintableHtmlBody } from './utils/htmlExport';
 import { exportToWord } from './utils/wordExport';
 
 type ThemeMode = 'dark' | 'light' | 'warm';
@@ -45,6 +46,7 @@ export function App() {
   });
   const [isSaved, setIsSaved] = useState(true);
   const [isExportingWord, setIsExportingWord] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
   const [viewMode, setViewMode] = useState<EditViewMode>('wysiwyg');
   const [contentWidth, setContentWidth] = useState<number>(82);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
@@ -71,17 +73,20 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const codeTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Keyboard shortcut: Ctrl+S / Cmd+S to Save
+  // Keyboard shortcuts: Ctrl+S / Cmd+S to Save, Ctrl+P / Cmd+P to Print / Save PDF
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSaveDocument();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        handlePrintPdf();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [content, activeFilePath, activeFileHandle]);
+  }, [content, activeFilePath, activeFileHandle, isPrinting]);
 
   // Handle mouse dragging for split view resizer
   useEffect(() => {
@@ -309,6 +314,58 @@ export function App() {
       alert('Word 檔案匯出失敗，請檢查內容或重試。');
     } finally {
       setIsExportingWord(false);
+    }
+  };
+
+  const handlePrintPdf = async () => {
+    if (isPrinting) return;
+    setIsPrinting(true);
+    const prevTitle = document.title;
+    try {
+      const baseName = activeFilePath
+        ? activeFilePath.split(/[\\/]/).pop()?.replace(/\.[^/.]+$/, '') || 'document'
+        : 'document';
+      const bodyHtml = await renderPrintableHtmlBody(content);
+
+      let printRoot = document.getElementById('mdedit-print-root');
+      if (!printRoot) {
+        printRoot = document.createElement('div');
+        printRoot.id = 'mdedit-print-root';
+        document.body.appendChild(printRoot);
+      }
+      printRoot.innerHTML = bodyHtml;
+
+      document.title = baseName;
+      document.body.classList.add('mdedit-printing');
+
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        document.body.classList.remove('mdedit-printing');
+        document.title = prevTitle;
+        const el = document.getElementById('mdedit-print-root');
+        if (el) el.innerHTML = '';
+        window.removeEventListener('afterprint', cleanup);
+        setIsPrinting(false);
+      };
+
+      window.addEventListener('afterprint', cleanup);
+
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          window.setTimeout(() => resolve(), 60);
+        });
+      });
+
+      window.print();
+      // Fallback cleanup for environments where afterprint does not fire
+      window.setTimeout(cleanup, 1000);
+    } catch (err) {
+      console.error('Print / PDF error:', err);
+      document.body.classList.remove('mdedit-printing');
+      document.title = prevTitle;
+      setIsPrinting(false);
     }
   };
 
@@ -951,6 +1008,33 @@ export function App() {
                 <polyline points="14 2 14 8 20 8" />
                 <path d="M8 13l1.5 5 2-4 2 4 1.5-5" strokeWidth="1.8" />
               </svg>
+            )}
+          </button>
+
+          {/* Print / Save as PDF */}
+          <button
+            onClick={handlePrintPdf}
+            disabled={isPrinting}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '6px',
+              backgroundColor: 'var(--btn-bg)',
+              color: isPrinting ? '#2563eb' : 'var(--text-main)',
+              border: '1px solid var(--border)',
+              cursor: isPrinting ? 'wait' : 'pointer',
+              position: 'relative',
+              opacity: isPrinting ? 0.7 : 1,
+            }}
+            title="Print / Save as PDF (Ctrl+P)" data-tip="Print / Save PDF (Ctrl+P)"
+          >
+            {isPrinting ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Printer size={15} />
             )}
           </button>
         </div>

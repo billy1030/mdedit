@@ -5,6 +5,7 @@ import { SvgDiagramViewer } from "./SvgDiagramViewer";
 import { DrawioViewer } from "./DrawioViewer";
 import { isDrawioXml } from "../utils/drawioHelper";
 import { enableTableColumnResize } from "../utils/tableResizer";
+import { isMermaidSyntax } from "../utils/mermaidGuardrail";
 
 // Configure marked options for clean GitHub-flavored markdown
 marked.setOptions({
@@ -147,12 +148,18 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       return subSegments;
     };
 
-    const MERMAID_REGEX = /```mermaid\s*([\s\S]*?)```/g;
+    const FENCED_CODE_REGEX = /(?:^|\n)[ \t]*(`{3,}|~{3,})[ \t]*([^\n]*)\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*(?=\r?\n|$)/g;
     const result: ContentSegment[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 
-    while ((match = MERMAID_REGEX.exec(clean)) !== null) {
+    while ((match = FENCED_CODE_REGEX.exec(clean)) !== null) {
+      const lang = (match[2] || '').trim().toLowerCase().split(/\s+/)[0] || '';
+      const codeBody = match[3].trim();
+      if (lang !== 'mermaid' && (lang || !isMermaidSyntax(codeBody))) {
+        continue;
+      }
+
       // Process preceding text
       if (match.index > lastIndex) {
         const textBefore = clean.slice(lastIndex, match.index);
@@ -162,7 +169,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       // Push mermaid segment
       result.push({
         type: 'mermaid',
-        content: match[1].trim(),
+        content: codeBody,
       });
 
       lastIndex = match.index + match[0].length;

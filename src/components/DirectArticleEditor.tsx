@@ -4,6 +4,7 @@ import { MermaidDiagram } from "./MermaidDiagram";
 import { SvgDiagramViewer } from "./SvgDiagramViewer";
 import { DrawioViewer } from "./DrawioViewer";
 import { enableTableColumnResize } from "../utils/tableResizer";
+import { isMermaidSyntax } from "../utils/mermaidGuardrail";
 
 interface DirectArticleEditorProps {
   markdown?: string;
@@ -131,15 +132,18 @@ export const DirectArticleEditor: React.FC<DirectArticleEditorProps> = ({
       });
     };
 
-    const mermaidRegex = /(?:^|\n)(`{3,}|~{3,})mermaid[^\n]*\r?\n([\s\S]*?)\r?\n\1/gi;
+    const fencedCodeRegex = /(?:^|\n)[ \t]*(`{3,}|~{3,})[ \t]*([^\n]*)\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*(?=\r?\n|$)/g;
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 
-    while ((match = mermaidRegex.exec(md)) !== null) {
-      const textBefore = md.slice(lastIndex, match.index);
-      const diagramCode = match[2].trim();
-      splitTextAndDiagramTokens(textBefore, diagramCode);
-      lastIndex = match.index + match[0].length;
+    while ((match = fencedCodeRegex.exec(md)) !== null) {
+      const lang = (match[2] || "").trim().toLowerCase().split(/\s+/)[0] || "";
+      const diagramCode = match[3].trim();
+      if (lang === "mermaid" || (!lang && isMermaidSyntax(diagramCode))) {
+        const textBefore = md.slice(lastIndex, match.index);
+        splitTextAndDiagramTokens(textBefore, diagramCode);
+        lastIndex = match.index + match[0].length;
+      }
     }
 
     const tailText = md.slice(lastIndex);

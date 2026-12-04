@@ -1,3 +1,16 @@
+const MERMAID_HEADER_RE = /^(?:%%\{[\s\S]*?\}%%\s*)?(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|sankey-beta|xychart-beta|block-beta|packet-beta|kanban|architecture-beta|radar-beta|treemap-beta)\b/i;
+
+/**
+ * Detects whether a fenced code block's content is valid Mermaid diagram syntax
+ * (useful when a Mermaid chart is placed inside an unlabeled ``` code block).
+ */
+export function isMermaidSyntax(code: string): boolean {
+  if (!code) return false;
+  const trimmed = code.trim();
+  const withoutComments = trimmed.replace(/^(?:%%(?!\{)[^\n]*\r?\n\s*)+/, '');
+  return MERMAID_HEADER_RE.test(withoutComments);
+}
+
 /**
  * 🔤 智慧文字折行：長節點文字自動在標點符號（：、，、；）、自然語意或單詞空格處注入 <br/>
  * 讓 Dagre 排版引擎精準繪製出尺寸適中的四方框，徹底杜絕單行橫向爆框

@@ -16,7 +16,7 @@ import {
 } from 'docx';
 import { marked, Tokens } from 'marked';
 import mermaid from 'mermaid';
-import { sanitizeMermaidCode } from './mermaidGuardrail';
+import { sanitizeMermaidCode, isMermaidSyntax } from './mermaidGuardrail';
 
 /**
  * Utility: HTML Entities Decoder
@@ -617,8 +617,8 @@ export async function generateDocxDocument(markdownContent: string, title: strin
         const codeToken = token as Tokens.Code;
         const lang = (codeToken.lang || '').trim().toLowerCase();
 
-        // 1. Mermaid diagram handling: Attempt to render to PNG image
-        if (lang === 'mermaid') {
+        // 1. Mermaid diagram handling: Attempt to render to PNG image (supports labeled & unlabeled mermaid blocks)
+        if (lang === 'mermaid' || (!lang && isMermaidSyntax(codeToken.text))) {
           mermaidCount++;
           const pngResult = await renderMermaidToPng(codeToken.text, mermaidCount);
           if (pngResult) {

@@ -1,6 +1,6 @@
 import { marked } from 'marked';
 import mermaid from 'mermaid';
-import { sanitizeMermaidCode } from './mermaidGuardrail';
+import { sanitizeMermaidCode, isMermaidSyntax } from './mermaidGuardrail';
 
 export interface PreRenderedMermaid {
   lightSvg: string;
@@ -925,13 +925,20 @@ export function generateStandaloneExportHtml(
           (text.indexOf('<diagram') !== -1 && new RegExp('<diagram[^>]*>[A-Za-z0-9+/=]+<\\\\/diagram>').test(text));
       }
 
-      // 1. Isolate code-fenced blocks (mermaid, drawio, draw.io, svg, xml, html)
+      // Helper to test if unlabeled code block is Mermaid syntax
+      function isMermaidContent(text) {
+        if (!text) return false;
+        var t = text.trim().replace(/^(?:%%(?!\\{)[^\\n]*\\r?\\n\\s*)+/, '');
+        return /^(?:%%\\{[\\s\\S]*?\\}%%\\s*)?(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|sankey-beta|xychart-beta|block-beta|packet-beta|kanban|architecture-beta|radar-beta|treemap-beta)\\b/i.test(t);
+      }
+
+      // 1. Isolate code-fenced blocks (mermaid, drawio, draw.io, svg, xml, html, or unlabeled mermaid)
       var fence = String.fromCharCode(96) + '{3,}';
-      var fencedPattern = new RegExp(fence + '(mermaid|drawio|draw\\\\.io|svg|xml|html)?\\\\s*\\\\n([\\\\s\\\\S]*?)\\\\n\\\\s*' + fence, 'gi');
+      var fencedPattern = new RegExp(fence + '[ \\t]*(mermaid|drawio|draw\\\\.io|svg|xml|html)?\\\\s*\\\\n([\\\\s\\\\S]*?)\\\\n\\\\s*' + fence, 'gi');
       clean = clean.replace(fencedPattern, function(match, lang, content) {
         var l = (lang || '').toLowerCase();
         var c = content.trim();
-        if (l === 'mermaid') {
+        if (l === 'mermaid' || (!l && isMermaidContent(c))) {
           var token = 'DIAGRAMPLACEHOLDER' + extractedDiagrams.length + 'ENDTOKEN';
           extractedDiagrams.push({ kind: 'mermaid', source: c });
           return '\\n\\n' + token + '\\n\\n';
@@ -1240,10 +1247,10 @@ function extractDiagramsForHtmlExport(markdownContent: string): {
     );
   };
 
-  clean = clean.replace(/`{3,}(mermaid|drawio|draw\.io|svg|xml|html)?\s*\n([\s\S]*?)\n\s*`{3,}/gi, (match, lang, content) => {
+  clean = clean.replace(/(?:^|\n)[ \t]*(`{3,}|~{3,})[ \t]*(mermaid|drawio|draw\.io|svg|xml|html)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1/gi, (match, _fence, lang, content) => {
     const l = (lang || '').toLowerCase();
     const c = content.trim();
-    if (l === 'mermaid') {
+    if (l === 'mermaid' || (!l && isMermaidSyntax(c))) {
       const token = `DIAGRAMPLACEHOLDER${extractedDiagrams.length}ENDTOKEN`;
       extractedDiagrams.push({ kind: 'mermaid', source: c });
       return `\n\n${token}\n\n`;
@@ -1418,6 +1425,50 @@ export async function generateStandaloneExportHtmlAsync(
     extractedDiagrams,
     mermaids,
   });
+}
+
+/**
+ * Renders a clean, light-themed HTML body with pre-rendered Mermaid/SVG diagrams
+ * for direct Print / Save as PDF via window.print().
+ */
+export async function renderPrintableHtmlBody(markdownContent: string): Promise<string> {
+  const { clean, extractedDiagrams } = extractDiagramsForHtmlExport(markdownContent);
+  let html = await marked.parse(clean);
+
+  for (let i = 0; i < extractedDiagrams.length; i++) {
+    const diag = extractedDiagrams[i];
+    const token = `DIAGRAMPLACEHOLDER${i}ENDTOKEN`;
+    let replacement = '';
+
+    if (diag.kind === 'mermaid') {
+      const svg = await preRenderMermaidSvg(diag.source, false, i);
+      if (svg) {
+        const cleanedSvg = svg
+          .replace(/#ffffde/gi, '#f8fafc')
+          .replace(/#ffffcc/gi, '#f8fafc')
+          .replace(/#ffffdf/gi, '#f8fafc')
+          .replace(/#fffbe8/gi, '#f8fafc')
+          .replace(/#fefae0/gi, '#f8fafc')
+          .replace(/#ffffe0/gi, '#f8fafc');
+        replacement = `<div class="print-diagram">${cleanedSvg}</div>`;
+      } else {
+        replacement = `<pre><code>${escapeHtml(diag.source)}</code></pre>`;
+      }
+    } else if (diag.kind === 'svg') {
+      replacement = `<div class="print-diagram">${diag.source}</div>`;
+    } else {
+      replacement = `<pre><code>${escapeHtml(diag.source)}</code></pre>`;
+    }
+
+    const wrappedToken = `<p>${token}</p>`;
+    if (html.includes(wrappedToken)) {
+      html = html.replace(wrappedToken, replacement);
+    } else {
+      html = html.replace(token, replacement);
+    }
+  }
+
+  return html;
 }
 
 function escapeHtml(str: string): string {
