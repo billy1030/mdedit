@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import { sanitizeMermaidCode } from '../utils/mermaidGuardrail';
 
-export type MermaidThemeId = 'sky' | 'emerald' | 'indigo' | 'amber' | 'midnight';
+export type MermaidThemeId = 'sky' | 'classic' | 'neutral' | 'forest' | 'emerald' | 'indigo' | 'amber' | 'midnight';
+export type MermaidCurveType = 'basis' | 'linear' | 'stepBefore';
+export type MermaidLookType = 'classic' | 'handDrawn';
 
 export interface ThemePreset {
   id: MermaidThemeId;
@@ -23,6 +25,7 @@ export interface ThemePreset {
   isDark: boolean;
   clusterBkg: string;
   clusterBorder: string;
+  mermaidTheme?: 'base' | 'default' | 'neutral' | 'forest' | 'dark';
   themeVariables: Record<string, any>;
 }
 
@@ -56,6 +59,62 @@ export const THEME_PRESETS: ThemePreset[] = [
       titleColor: '#0369a1',
       edgeLabelBackground: '#ffffff',
       nodeTextColor: '#0f172a',
+      fontFamily: '"Roboto", -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif'
+    }
+  },
+  {
+    id: 'classic',
+    label: 'Mermaid Classic',
+    dotColor: '#9370db',
+    isDark: false,
+    clusterBkg: '#ffffde',
+    clusterBorder: '#aaaa33',
+    mermaidTheme: 'default',
+    themeVariables: {
+      fontFamily: '"Roboto", -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif'
+    }
+  },
+  {
+    id: 'neutral',
+    label: 'Clean Minimal',
+    dotColor: '#475569',
+    isDark: false,
+    clusterBkg: '#f8fafc',
+    clusterBorder: '#94a3b8',
+    themeVariables: {
+      darkMode: false,
+      background: '#ffffff',
+      mainBkg: '#ffffff',
+      primaryColor: '#ffffff',
+      primaryTextColor: '#0f172a',
+      primaryBorderColor: '#334155',
+      secondaryColor: '#f8fafc',
+      secondaryTextColor: '#0f172a',
+      secondaryBorderColor: '#64748b',
+      tertiaryColor: '#f1f5f9',
+      tertiaryTextColor: '#0f172a',
+      tertiaryBorderColor: '#94a3b8',
+      lineColor: '#334155',
+      textColor: '#0f172a',
+      clusterBkg: '#f8fafc',
+      clusterBorder: '#94a3b8',
+      nodeBorder: '#334155',
+      defaultLinkColor: '#334155',
+      titleColor: '#0f172a',
+      edgeLabelBackground: '#ffffff',
+      nodeTextColor: '#0f172a',
+      fontFamily: '"Roboto", -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif'
+    }
+  },
+  {
+    id: 'forest',
+    label: 'Forest Green',
+    dotColor: '#2e7d32',
+    isDark: false,
+    clusterBkg: '#f1f8e9',
+    clusterBorder: '#81c784',
+    mermaidTheme: 'forest',
+    themeVariables: {
       fontFamily: '"Roboto", -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif'
     }
   },
@@ -206,8 +265,28 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
   const [isCodeVisible, setIsCodeVisible] = useState<boolean>(false);
   const [showColorMenu, setShowColorMenu] = useState<boolean>(false);
 
-  // 色彩風格狀態 (預設 light 模式 'sky')
-  const [selectedTheme, setSelectedTheme] = useState<MermaidThemeId>('sky');
+  // Theme, edge curve, and drawing look state (persisted in localStorage)
+  const [selectedTheme, setSelectedTheme] = useState<MermaidThemeId>(() => {
+    try {
+      const saved = localStorage.getItem('mdedit_mermaid_theme') as MermaidThemeId | null;
+      if (saved && THEME_PRESETS.some(p => p.id === saved)) return saved;
+    } catch {}
+    return 'sky';
+  });
+  const [curveType, setCurveType] = useState<MermaidCurveType>(() => {
+    try {
+      const saved = localStorage.getItem('mdedit_mermaid_curve') as MermaidCurveType | null;
+      if (saved === 'basis' || saved === 'linear' || saved === 'stepBefore') return saved;
+    } catch {}
+    return 'basis';
+  });
+  const [lookType, setLookType] = useState<MermaidLookType>(() => {
+    try {
+      const saved = localStorage.getItem('mdedit_mermaid_look') as MermaidLookType | null;
+      if (saved === 'classic' || saved === 'handDrawn') return saved;
+    } catch {}
+    return 'classic';
+  });
 
   // é»žæ“Šé ¸å–®å¤–éƒ¨è‡ªå‹•é—œé–‰è‰²å½©ä¸»é¡Œé ¸å–®
   useEffect(() => {
@@ -470,7 +549,8 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
         mermaid.initialize({
           startOnLoad: false,
           suppressErrorRendering: true,
-          theme: 'base',
+          theme: activePreset.mermaidTheme || 'base',
+          look: lookType,
           themeVariables: activePreset.themeVariables,
           securityLevel: 'loose',
           fontFamily: '"Roboto", -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif',
@@ -478,7 +558,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
           flowchart: {
             useMaxWidth: false,
             htmlLabels: true,
-            curve: 'basis',
+            curve: curveType,
             nodeSpacing: 45,
             rankSpacing: 48,
             padding: 12,
@@ -497,6 +577,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
 
         // ðŸ›¡ï¸ ç¬¬ä¸‰å±¤ï¼šå¼·æ•ˆæ¸…æ´— SVG å­—ä¸²ï¼Œå°‡ Mermaid å¯«æ­»åœ¨ SVG inline style è£¡çš„é è¨­æ·¡é»ƒè‰²å¾¹åº•æ›¿æ›
         const cleanSvgColors = (rawSvg: string, clusterBg: string) => {
+          if (activePreset?.id === 'classic') return rawSvg;
           return rawSvg
             .replace(/#ffffde/gi, clusterBg)
             .replace(/#ffffcc/gi, clusterBg)
@@ -508,7 +589,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
 
         // ðŸ›¡ï¸ ç¬¬ä¸€å±¤ï¼šä¸»å‹•åŸ·è¡Œ Guardrail è‡ªå‹•æ¸…æ´—ä¿®å¾©
         const sanitizedCode = sanitizeMermaidCode(code.trim());
-        const id = `mermaid_${Date.now()}_${index}_${selectedTheme}`;
+        const id = `mermaid_${Date.now()}_${index}_${selectedTheme}_${curveType}_${lookType}`;
         let finalSvg = '';
         try {
           const { svg } = await mermaid.render(id, sanitizedCode);
@@ -595,7 +676,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
       isMounted = false;
       observer.disconnect();
     };
-  }, [code, index, lineHeight, selectedTheme]);
+  }, [code, index, lineHeight, selectedTheme, curveType, lookType]);
 
   // Zoom functions (50% ~ 500%)
   const zoomIn = () => {
@@ -762,57 +843,128 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, index = 0 
               {showColorMenu && (
                 <div
                   style={{
-                    position: 'relative', margin: '0 auto',
+                    position: 'absolute',
                     top: '100%',
                     right: 0,
                     marginTop: 4,
-                    zIndex: 50,
+                    zIndex: 100,
                     background: 'var(--bg-secondary, #ffffff)',
                     border: '1px solid var(--border-color, #e2e8f0)',
-                    borderRadius: 8,
-                    padding: 4,
-                    boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
+                    borderRadius: 10,
+                    padding: 8,
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.16)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 2,
-                    minWidth: 140
+                    gap: 6,
+                    minWidth: 210
                   }}
                 >
-                  {THEME_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedTheme(preset.id);
-                        setShowColorMenu(false);
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '6px 10px',
-                        borderRadius: 6,
-                        border: 'none',
-                        background: selectedTheme === preset.id ? 'var(--accent-glow, rgba(2,132,199,0.1))' : 'transparent',
-                        color: selectedTheme === preset.id ? 'var(--accent, #0284c7)' : 'var(--text-main, #0f172a)',
-                        cursor: 'pointer',
-                        fontSize: 12,
-                        fontWeight: selectedTheme === preset.id ? 700 : 500,
-                        textAlign: 'left'
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 10,
-                          height: 10,
-                          borderRadius: '50%',
-                          backgroundColor: preset.dotColor,
-                          display: 'inline-block'
+                  <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted, #64748b)', padding: '2px 6px' }}>
+                    Color Theme
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {THEME_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTheme(preset.id);
+                          try { localStorage.setItem('mdedit_mermaid_theme', preset.id); } catch {}
                         }}
-                      />
-                      <span>{preset.label}</span>
-                    </button>
-                  ))}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          border: 'none',
+                          background: selectedTheme === preset.id ? 'var(--accent-glow, rgba(2,132,199,0.12))' : 'transparent',
+                          color: selectedTheme === preset.id ? 'var(--accent, #0284c7)' : 'var(--text-main, #0f172a)',
+                          cursor: 'pointer',
+                          fontSize: 12,
+                          fontWeight: selectedTheme === preset.id ? 700 : 500,
+                          textAlign: 'left'
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: '50%',
+                            backgroundColor: preset.dotColor,
+                            display: 'inline-block',
+                            border: '1px solid rgba(0,0,0,0.12)'
+                          }}
+                        />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ height: 1, background: 'var(--border-color, #e2e8f0)', margin: '2px 0' }} />
+
+                  <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted, #64748b)', padding: '2px 6px' }}>
+                    Line Style
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                    {([
+                      { id: 'basis', label: 'Curved' },
+                      { id: 'linear', label: 'Straight' },
+                      { id: 'stepBefore', label: 'Step 90°' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setCurveType(opt.id);
+                          try { localStorage.setItem('mdedit_mermaid_curve', opt.id); } catch {}
+                        }}
+                        style={{
+                          padding: '4px 6px',
+                          borderRadius: 6,
+                          border: '1px solid ' + (curveType === opt.id ? 'var(--accent, #0284c7)' : 'var(--border-color, #e2e8f0)'),
+                          background: curveType === opt.id ? 'var(--accent-glow, rgba(2,132,199,0.12))' : 'transparent',
+                          color: curveType === opt.id ? 'var(--accent, #0284c7)' : 'var(--text-main, #0f172a)',
+                          cursor: 'pointer',
+                          fontSize: 11,
+                          fontWeight: curveType === opt.id ? 700 : 500,
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted, #64748b)', padding: '2px 6px' }}>
+                    Drawing Look
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4 }}>
+                    {([
+                      { id: 'classic', label: 'Clean Vector' },
+                      { id: 'handDrawn', label: 'Hand-Drawn' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setLookType(opt.id);
+                          try { localStorage.setItem('mdedit_mermaid_look', opt.id); } catch {}
+                        }}
+                        style={{
+                          padding: '4px 6px',
+                          borderRadius: 6,
+                          border: '1px solid ' + (lookType === opt.id ? 'var(--accent, #0284c7)' : 'var(--border-color, #e2e8f0)'),
+                          background: lookType === opt.id ? 'var(--accent-glow, rgba(2,132,199,0.12))' : 'transparent',
+                          color: lookType === opt.id ? 'var(--accent, #0284c7)' : 'var(--text-main, #0f172a)',
+                          cursor: 'pointer',
+                          fontSize: 11,
+                          fontWeight: lookType === opt.id ? 700 : 500,
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

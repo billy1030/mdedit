@@ -863,6 +863,19 @@ html.warm .mm-btn-fit:hover {
   letter-spacing: 0.025em !important;
 }
 
+/* Keep subgraph / cluster titles on one clean line without overlapping the top border */
+.mermaid-container svg .cluster-label .nodeLabel,
+.mermaid-wrapper svg .cluster-label .nodeLabel,
+.mermaid-viewport svg .cluster-label .nodeLabel,
+.mermaid-render-target svg .cluster-label .nodeLabel,
+.mermaid-container svg .cluster foreignObject > div,
+.mermaid-wrapper svg .cluster foreignObject > div,
+.mermaid-viewport svg .cluster foreignObject > div,
+.mermaid-render-target svg .cluster foreignObject > div {
+  max-width: none !important;
+  white-space: nowrap !important;
+}
+
 /* ç¯€é»žåœ“è§’èˆ‡æ¸…æ™°å­—é«” */
 .mermaid-container svg .node rect,
 .mermaid-wrapper svg .node rect,
